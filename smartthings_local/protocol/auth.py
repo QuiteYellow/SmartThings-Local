@@ -71,11 +71,14 @@ def _load_pem_chain(ctx: SSL.Context, cert_pem: str, key_pem: str) -> None:
 def _configure_classic_certificate_profile(context: SSL.Context) -> None:
     """Force certificate-backed DTLS onto the profile Samsung accepts.
 
-    OpenSSL 3 configures TLS 1.3 cipher suites separately from the classic
-    cipher list. A narrow classic list alone still produces a ClientHello that
-    advertises TLS 1.3 suites and extensions, and some Samsung certificate
-    stacks answer that flight with a fatal handshake_failure before they get
-    to certificate validation.
+    An OpenSSL build that offers DTLS 1.3 configures its 1.3 cipher suites
+    apart from the classic cipher list, so a narrow classic list alone still
+    offers 1.3. On cryptography 51 (OpenSSL 4.1.1) that first ClientHello
+    carries a 1258-byte key share and goes out as seven records, and a Samsung
+    refrigerator fails that handshake (#137). With `OP_NO_TLSv1_3` it is one
+    record. That option shares its bit with `SSL_OP_NO_DTLSv1_3`, so it caps
+    DTLS at 1.2, which is all these appliances speak. On a build that does not
+    offer DTLS 1.3, it changes nothing on the wire.
     """
     context.set_cipher_list(_DTLS_CIPHERS)
     context.set_options(SSL.OP_NO_TLSv1_3 | SSL.OP_NO_TICKET)

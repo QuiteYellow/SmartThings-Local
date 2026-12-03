@@ -798,6 +798,10 @@ def test_certificate_client_hello_uses_classic_profile_only(generated_chain):
     )
 
     assert set(ciphers) <= {0xC02B, 0x00FF}
+    # The session-ticket check holds on every build. The 1.3 checks below can
+    # fail only on an OpenSSL build that offers DTLS 1.3, such as the one in
+    # cryptography 51; elsewhere they hold without OP_NO_TLSv1_3.
+    assert 0x23 not in extensions  # session_ticket
     assert not {0x1301, 0x1302, 0x1303} & set(ciphers)
     assert 0x2A not in extensions  # pre_shared_key
     assert 0x2B not in extensions  # supported_versions

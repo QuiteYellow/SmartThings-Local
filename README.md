@@ -314,7 +314,7 @@ verification, and requires the exact subject role
 the expected certificate UUID. `additional_ca_pem` is optional and accepts
 only a bounded PEM CA-certificate chain; it is applied only to this profiled
 context. Without a profile, `CertificateAuth` retains its existing verification
-behavior.
+behavior. Every certificate context, with a profile or without, disables session tickets and DTLS 1.3.
 
 Samsung VD-family devices can present the same wire profile with the distinct
 `OU=OCF VD Device` role. Select that role explicitly; profiles never fall back
