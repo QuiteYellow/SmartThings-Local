@@ -57,6 +57,7 @@ from . import coap as _coap
 from .auth import (
     AuthenticationProvider,
     CertificateAuth,
+    FragmentingCertificateAuth,
     _connection_factory,
     SamsungServerProfile,
     ServerCertificateAuth,
@@ -900,6 +901,14 @@ class DtlsCoapSession:
             raise TypeError("cancel must be a ConnectCancellation or None")
         if type(cleanup_hvr_peer) is not bool:
             raise TypeError("cleanup_hvr_peer must be a bool")
+        if cleanup_hvr_peer and isinstance(
+                self.auth, FragmentingCertificateAuth):
+            # The exact-type rule below would refuse it too, but with a message
+            # that blames a profile the provider may well carry.
+            raise ValueError(
+                "HVR peer cleanup is for the pyOpenSSL certificate providers, "
+                "not FragmentingCertificateAuth"
+            )
         if cleanup_hvr_peer and (
             type(self.auth) not in (CertificateAuth, ServerCertificateAuth)
             or type(getattr(self.auth, "_server_profile", None))
@@ -2170,7 +2179,8 @@ class DtlsCoapSession:
         so this is the ceiling on any single response. A read primes block 0
         to a size under it, so a representation over 1024 bytes arrives in
         smaller blocks; a body of 1024 bytes or less is sent whole by the
-        firmware measured here, so this is its ceiling.
+        firmware measured here, so this is its ceiling. A primed read waits
+        0.3 s for an answer to the primer before it sends the plain GET.
 
         A completed handshake does not mean the length is in force. A server
         that does not echo the extension still completes it, and this is then

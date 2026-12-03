@@ -13,6 +13,7 @@ from smartthings_local.errors import (
 )
 from smartthings_local.protocol import dtls_session
 from smartthings_local.protocol.auth import (
+    FragmentingCertificateAuth,
     SamsungServerProfile,
     ServerCertificateAuth,
 )
@@ -352,4 +353,21 @@ def test_cleanup_requires_real_profiled_certificate_provider():
     )
 
     with pytest.raises(ValueError, match='Samsung server profile'):
+        session.connect(cleanup_hvr_peer=True)
+
+
+def test_cleanup_names_the_engine_provider_rather_than_its_profile():
+    """The engine provider carries a profile, so the message must not say it lacks one."""
+    session = DtlsCoapSession(
+        'device.example',
+        5684,
+        auth=FragmentingCertificateAuth(
+            server_profile=SamsungServerProfile.discover_device(),
+            certificate_path='/synthetic/client.pem',
+            private_key_path='/synthetic/client.key',
+        ),
+        local_port=49745,
+    )
+
+    with pytest.raises(ValueError, match='not FragmentingCertificateAuth'):
         session.connect(cleanup_hvr_peer=True)

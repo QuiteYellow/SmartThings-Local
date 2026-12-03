@@ -12,10 +12,14 @@ the subject shape under test is the one the profile rules were written for.
 from uuid import UUID, uuid4
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from OpenSSL import SSL, crypto
 from test_certificate_profiles import _make_generated_chain
 
+from smartthings_local.protocol import dtls_session
 from smartthings_local.protocol._dtls_cert import DtlsCertClient
+from smartthings_local.protocol.dtls_session import DtlsCoapSession
 from smartthings_local.protocol.auth import (
     FragmentingCertificateAuth,
     SamsungServerProfile,
@@ -156,6 +160,56 @@ def test_each_attempt_gets_a_fresh_connection(chain):
     first = auth.create_dtls_connection(mtu=1400)
     second = auth.create_dtls_connection(mtu=1400)
     assert first is not second
+
+
+# -- the credential ------------------------------------------------------
+#
+# The pyOpenSSL path refuses a key that does not match the leaf before it sends
+# anything (`check_privatekey`). The engine has no such check of its own, so
+# without these a wrong key put a whole flight on the wire, and a key that is
+# neither EC nor RSA escaped `connect()` as a bare TypeError mid-handshake.
+
+
+def _pem_key(key):
+    return key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode()
+
+
+def test_a_key_that_does_not_match_the_leaf_is_refused(chain):
+    other = _pem_key(ec.generate_private_key(ec.SECP256R1()))
+    auth = FragmentingCertificateAuth(
+        certificate_pem=chain.certificate_pem, private_key_pem=other)
+    with pytest.raises(ValueError, match="does not match"):
+        auth.create_dtls_connection(mtu=1400)
+
+
+def test_a_key_that_is_neither_ec_nor_rsa_is_refused(chain):
+    other = _pem_key(ed25519.Ed25519PrivateKey.generate())
+    auth = FragmentingCertificateAuth(
+        certificate_pem=chain.certificate_pem, private_key_pem=other)
+    with pytest.raises(ValueError, match="EC or RSA"):
+        auth.create_dtls_connection(mtu=1400)
+
+
+def test_a_refused_key_opens_no_socket(chain, monkeypatch):
+    """connect() builds the connection first, so nothing reaches the peer."""
+    def no_socket(*args, **kwargs):
+        raise AssertionError("a socket was opened")
+
+    monkeypatch.setattr(
+        dtls_session, "open_host_filtered_udp_socket", no_socket)
+    other = _pem_key(ec.generate_private_key(ec.SECP256R1()))
+    session = DtlsCoapSession(
+        "device.example",
+        5684,
+        auth=FragmentingCertificateAuth(
+            certificate_pem=chain.certificate_pem, private_key_pem=other),
+    )
+    with pytest.raises(ValueError, match="does not match"):
+        session.connect()
 
 
 # -- trust ---------------------------------------------------------------

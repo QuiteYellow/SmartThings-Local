@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 from uuid import UUID
 
+from cryptography import x509
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.x509.oid import ExtensionOID
 from OpenSSL import SSL, _util, crypto
 
@@ -723,9 +725,9 @@ class FragmentingCertificateAuth(CertificateAuth):
 
     Nothing in this package selects this provider. A caller opts in, which is
     deliberate. On 2026-10-26 the engine completed handshakes on a Samsung
-    dryer and oven, with and without a fragment length. Both of those
-    appliances already work on pyOpenSSL, so the units that stall, which are
-    the reason for this provider, are still untested with it.
+    dryer and oven, with and without a fragment length; both already work on
+    pyOpenSSL. On 2026-11-18 and 2026-11-24 it completed every handshake on
+    the washer and dryer from issue #20, at lengths of 1024 and 512.
     """
 
     __slots__ = ("_max_fragment_length",)
@@ -844,6 +846,17 @@ class FragmentingCertificateAuth(CertificateAuth):
             for block in certificates
         ]
         key = serialization.load_pem_private_key(key_pem, password=None)
+        # The pyOpenSSL path refuses both of these locally (`check_privatekey`)
+        # and the engine checks neither, so check here, before connect() opens
+        # a socket. The engine signs with ECDSA or RSA only.
+        if not isinstance(key, (ec.EllipticCurvePrivateKey, rsa.RSAPrivateKey)):
+            raise ValueError("the client private key must be EC or RSA")
+        spki = serialization.PublicFormat.SubjectPublicKeyInfo
+        leaf_public = x509.load_der_x509_certificate(chain_der[0]).public_key()
+        if (key.public_key().public_bytes(serialization.Encoding.DER, spki)
+                != leaf_public.public_bytes(serialization.Encoding.DER, spki)):
+            raise ValueError(
+                "the client private key does not match the certificate")
         return chain_der, key
 
     def _verify_peer_chain(self, chain_der: list[bytes]) -> None:
