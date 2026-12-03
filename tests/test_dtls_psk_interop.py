@@ -74,9 +74,14 @@ def test_openssl_psk_interoperability(use_cookie):
             break
     assert all(completed), (use_cookie, completed)
     assert saw_identity
-    assert first_server == (
-        (b"\xfe\xff", 3) if use_cookie else (b"\xfe\xfd", 2)
-    )
+    if use_cookie:
+        # OpenSSL up to 4.0 frames its HelloVerifyRequest as DTLS 1.0, and
+        # OpenSSL 4.1 frames it as 1.2. So the 1.0 exemption above is exercised only where
+        # the installed OpenSSL still sends 1.0, which the dependency-floor job
+        # does.
+        assert first_server in ((b"\xfe\xff", 3), (b"\xfe\xfd", 3))
+    else:
+        assert first_server == (b"\xfe\xfd", 2)
     client.send(b"client payload")
     server.bio_write(client.bio_read(65535))
     assert server.recv(65535) == b"client payload"
