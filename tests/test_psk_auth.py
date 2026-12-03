@@ -502,12 +502,18 @@ def _psk_identity_on_the_wire(identity):
         ffi.memmove(key_buffer, _KEY, len(_KEY))
         return len(_KEY)
 
+    # Both ends capped at DTLS 1.2, which is what this measures. OpenSSL 4.1
+    # offers DTLS 1.3, and two OpenSSL ends then agree on it, which has no
+    # ClientKeyExchange at all. OP_NO_TLSv1_3 shares its bit with
+    # SSL_OP_NO_DTLSv1_3.
     client_context = SSL.Context(SSL.DTLS_METHOD)
+    client_context.set_options(SSL.OP_NO_TLSv1_3)
     client_context.set_cipher_list(_PSK_CIPHER)
     lib.SSL_CTX_set_psk_client_callback(
         client_context._context, client_callback
     )
     server_context = SSL.Context(SSL.DTLS_METHOD)
+    server_context.set_options(SSL.OP_NO_TLSv1_3)
     server_context.set_cipher_list(_PSK_CIPHER)
     lib.SSL_CTX_set_psk_server_callback(
         server_context._context, server_callback

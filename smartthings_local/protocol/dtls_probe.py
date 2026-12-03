@@ -42,6 +42,7 @@ from OpenSSL import SSL
 from ..errors import ProbeError
 from .auth import (
     PskAuth,
+    _configure_classic_certificate_profile,
     _connection_factory,
     _DTLS_CIPHERS,
     _OCF_ROOT_CA,
@@ -220,7 +221,7 @@ def _client_hello_flight(*, mtu):
     context = SSL.Context(SSL.DTLS_METHOD)
     context.load_verify_locations(_OCF_ROOT_CA)
     context.set_verify(SSL.VERIFY_PEER, lambda *args: True)
-    context.set_cipher_list(_DTLS_CIPHERS)
+    _configure_classic_certificate_profile(context)
 
     connection = SSL.Connection(context, None)
     connection.set_connect_state()
@@ -806,7 +807,10 @@ def _diagnostic_context(*, auth, cert_pem, key_pem, cert_path, key_path):
     ctx = SSL.Context(SSL.DTLS_METHOD)
     ctx.load_verify_locations(_OCF_ROOT_CA)
     ctx.set_verify(SSL.VERIFY_PEER, _accept_any_peer_chain)
-    ctx.set_cipher_list(_DTLS_CIPHERS)
+    if auth is None:
+        _configure_classic_certificate_profile(ctx)
+    else:
+        ctx.set_cipher_list(_DTLS_CIPHERS)
     if auth is not None:
         auth.configure_context(ctx)
         # Providers configure a context to *gate* on trust: CertificateAuth
