@@ -1062,6 +1062,11 @@ class PskAuth:
         DTLS 1.2 PSK identity as a C string, so it would send a shorter
         identity than the one supplied and nothing local would say so. A
         session does not come through here and has no such limit.
+
+        The context is capped at DTLS 1.2 with `OP_NO_TLSv1_3`, as every
+        certificate context is (#137). A build that offers DTLS 1.3 otherwise
+        adds a key share and splits the first ClientHello into several records,
+        and these appliances speak DTLS 1.2 only.
         """
         if self._callback is None:
             raise ValueError(
@@ -1077,6 +1082,7 @@ class PskAuth:
                 "the installed OpenSSL binding does not support DTLS PSK"
             )
         context.set_cipher_list(_DTLS_PSK_CIPHERS)
+        context.set_options(SSL.OP_NO_TLSv1_3)
         setter(context._context, self._callback)
 
 
