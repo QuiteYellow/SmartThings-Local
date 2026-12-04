@@ -56,7 +56,11 @@ ssh "${SSH_HOST}" mkdir -p "${REMOTE_DIR}" "${APPDATA_DIR}"
 # local. smartthings_local/ is the library package mqtt_demo/ imports
 # from; it needs to land as REMOTE_DIR's sibling of mqtt_demo/ so the
 # compose file's `context: ..` resolves the same way it does locally.
+# .env is left out here because the scp below ships it. In a worktree it is a
+# symlink to the primary tree, and unpacking that link over the remote .env
+# leaves a dangling link that the scp cannot write through.
 COPYFILE_DISABLE=1 tar cz \
+    --exclude mqtt_demo/.env \
     smartthings_local/ \
     mqtt_demo/ \
     README.md \
