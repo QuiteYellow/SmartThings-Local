@@ -6,6 +6,10 @@ Each line is a behaviour someone chose on purpose, and why. If a result contradi
 
 - `diagnose_dtls_handshake` never enforces trust, whatever credential it gets, `FragmentingCertificateAuth` included. A diagnostic reports the appliance's own alert, and a local refusal hides it. (2026-11-13)
 
+## Certificate contexts
+
+- Every pyOpenSSL certificate context sets `OP_NO_TLSv1_3` and `OP_NO_TICKET`, with a profile or without. On a build that offers DTLS 1.3 the first ClientHello otherwise goes out as seven records, and a Samsung refrigerator failed that handshake (#137). These appliances speak DTLS 1.2 only. (2026-12-03)
+
 ## The certificate engine
 
 - `FragmentingCertificateAuth` is opt-in, and nothing in the package selects it. It has completed handshakes on two appliances that already work on pyOpenSSL, and on the #20 washer and dryer it exists for (2026-11-18 and 2026-11-24). (2026-11-07, evidence updated 2026-12-03)
