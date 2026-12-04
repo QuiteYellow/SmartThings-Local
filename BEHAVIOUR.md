@@ -9,6 +9,7 @@ Each line is a behaviour someone chose on purpose, and why. If a result contradi
 ## Certificate contexts
 
 - Every pyOpenSSL certificate context sets `OP_NO_TLSv1_3` and `OP_NO_TICKET`, with a profile or without. On a build that offers DTLS 1.3 the first ClientHello otherwise goes out as seven records, and a Samsung refrigerator failed that handshake (#137). These appliances speak DTLS 1.2 only. (2026-12-03)
+- `PskAuth.configure_context` sets `OP_NO_TLSv1_3`, for the same reason, but not `OP_NO_TICKET`, which no measurement has asked of a PSK context. Sessions use the library's own PSK engine, which speaks DTLS 1.2 only, so this covers direct OpenSSL callers. (2026-12-04)
 
 ## The certificate engine
 
