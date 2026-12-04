@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from OpenSSL import SSL
+from test_certificate_profiles import _first_client_hello, _parse_client_hello
 
 from smartthings_local.errors import SessionError
 from smartthings_local.protocol import auth as auth_module
@@ -231,6 +232,7 @@ def test_psk_callback_copies_exact_identity_and_key():
     context.set_cipher_list.assert_called_once_with(
         b"ECDHE-PSK-AES128-CBC-SHA256:@SECLEVEL=0"
     )
+    context.set_options.assert_called_once_with(SSL.OP_NO_TLSv1_3)
     context.load_verify_locations.assert_not_called()
     context.set_verify.assert_not_called()
 
@@ -351,6 +353,26 @@ def test_psk_auth_configures_real_openssl_context():
     provider = PskAuth(identity=_IDENTITY, key=_KEY)
 
     assert provider.configure_context(context) is None
+
+
+def test_psk_client_hello_offers_dtls_1_2_only():
+    # The 1.3 checks can fail only on an OpenSSL build that offers DTLS 1.3,
+    # such as the one in cryptography 51; elsewhere they hold without
+    # OP_NO_TLSv1_3. The provider must outlive the context: a build that
+    # offers 1.3 calls the PSK callback while it builds the ClientHello.
+    context = SSL.Context(SSL.DTLS_METHOD)
+    provider = PskAuth(identity=_IDENTITY, key=_KEY)
+    provider.configure_context(context)
+
+    hello = _first_client_hello(context)
+    assert 13 + int.from_bytes(hello[11:13], "big") == len(hello)  # one record
+    ciphers, extensions = _parse_client_hello(hello)
+
+    assert not {0x1301, 0x1302, 0x1303} & set(ciphers)
+    assert 0x2A not in extensions  # pre_shared_key
+    assert 0x2B not in extensions  # supported_versions
+    assert 0x2D not in extensions  # psk_key_exchange_modes
+    assert 0x33 not in extensions  # key_share
 
 
 def test_distinct_psk_providers_do_not_share_callback_credentials():
