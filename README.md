@@ -773,6 +773,8 @@ If reconnects become persistent (e.g. >10 in a minute) something's wrong: check 
 
 If you submit a PR, please don't include real device UUIDs, MACs, serials, IPs, or bearer tokens. Use the placeholders from `.env.example`.
 
+[`BEHAVIOUR.md`](https://github.com/QuiteYellow/SmartThings-Local/blob/main/BEHAVIOUR.md) lists the behaviours that were chosen on purpose, one line each, with the reason. If your PR changes one of them or adds a new one, update its line in the same PR. The format is in [`AGENTS.md`](https://github.com/QuiteYellow/SmartThings-Local/blob/main/AGENTS.md).
+
 If you drafted any of it with an AI assistant, [`docs/use-of-ai.md`](https://github.com/QuiteYellow/SmartThings-Local/blob/main/docs/use-of-ai.md) covers what is expected: measured claims, no device identifiers, and a human reading the wording before it goes out.
 
 ---

@@ -20,6 +20,17 @@ uv run --with pytest --with cbor2 --with pyOpenSSL --python 3.12 pytest tests/ -
 
 The floor job is the one that catches a new call into a newer dependency's API.
 
+## Intended behaviour: `BEHAVIOUR.md`
+
+[`BEHAVIOUR.md`](BEHAVIOUR.md) lists each behaviour that someone chose on purpose, one line each, with its reason and its date. Read it before you change behaviour, and when a test result surprises you.
+
+- **One line per behaviour:** `- <what>. <why>. (<date>)`, under a short heading for its area. A longer explanation goes in the commit message, and the line stays one line.
+- **Only decisions.** Record a choice someone made, not a description of the code.
+- **Change the line in the same commit as the behaviour.** Add it when the behaviour lands. Edit it when the behaviour changes. Delete it when the behaviour goes. A line with no matching code is worse than no line.
+- **A result that contradicts a line is a bug or a decision to change the line.** Say which in the pull request. Never change the behaviour and leave the line.
+- **A decision made in an issue or a review goes in the file then.** A thread is not where the next reader looks for the reason.
+- **The file is tracked and public.** The identifier rules that "Share safety" enforces apply to it.
+
 ## Claims about appliance behaviour
 
 Two rules, both with reasons on the pages that carry them:
