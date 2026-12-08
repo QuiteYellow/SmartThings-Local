@@ -10,6 +10,7 @@ Each line is a behaviour someone chose on purpose, and why. If a result contradi
 
 - Every pyOpenSSL certificate context sets `OP_NO_TLSv1_3` and `OP_NO_TICKET`, with a profile or without. On a build that offers DTLS 1.3 the first ClientHello otherwise goes out as seven records, and a Samsung refrigerator failed that handshake (#137). These appliances speak DTLS 1.2 only. (2026-12-03)
 - `PskAuth.configure_context` sets `OP_NO_TLSv1_3`, for the same reason, but not `OP_NO_TICKET`, which no measurement has asked of a PSK context. Sessions use the library's own PSK engine, which speaks DTLS 1.2 only, so this covers direct OpenSSL callers. (2026-12-04)
+- A session, the probe and the diagnostic set `OP_NO_QUERY_MTU` next to the MTU, and a provider does not. Without it OpenSSL ignores the MTU on a memory BIO and sends 256-byte records, so an RSA-2048 client flight is ten datagrams instead of six. A Samsung freezer completed one of three handshakes with ten at once, after 8 s, and two of two with six, in under 1 s. (2026-12-08)
 
 ## The certificate engine
 

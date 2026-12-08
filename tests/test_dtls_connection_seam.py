@@ -16,6 +16,7 @@ diagnostic depends on cannot be silently reversed.
 from __future__ import annotations
 
 import time
+from unittest.mock import Mock
 
 import pytest
 from OpenSSL import SSL
@@ -119,7 +120,7 @@ def test_session_without_a_factory_takes_the_context_path(monkeypatch):
     """The certificate path has to stay exactly where it was."""
     auth = _ContextAuth()
     session = DtlsCoapSession("device.example", 5684, auth=auth, mtu=1100)
-    context = object()
+    context = Mock()
     connection = _Connection()
     mtus = []
     monkeypatch.setattr(dtls_session.SSL, "Context", lambda *_a: context)
@@ -133,6 +134,7 @@ def test_session_without_a_factory_takes_the_context_path(monkeypatch):
     assert session._new_dtls_connection(None) is connection
     assert auth.contexts == [context]
     assert mtus == [1100]
+    context.set_options.assert_called_once_with(SSL.OP_NO_QUERY_MTU)
 
 
 def test_cancellation_after_the_factory_is_honoured():
@@ -217,7 +219,7 @@ def test_diagnostic_factory_is_asked_before_the_context_path(monkeypatch):
 
 def test_diagnostic_without_a_factory_still_builds_a_context(monkeypatch):
     auth = _ContextAuth()
-    context = object()
+    context = Mock()
     connection = _Connection()
     mtus = []
     monkeypatch.setattr(dtls_probe, "_diagnostic_context", lambda **_k: context)

@@ -877,6 +877,11 @@ class DtlsCoapSession:
                 (cancel is not None and cancel.is_set()):
             raise SessionClosedError()
 
+        # Without this OpenSSL ignores the MTU set below: it asks the BIO for a
+        # path MTU, a memory BIO has none, and it falls back to 256-byte
+        # records. It belongs here and not in the provider, because a
+        # connection that has the option and no MTU cannot handshake.
+        ctx.set_options(SSL.OP_NO_QUERY_MTU)
         conn = SSL.Connection(ctx, None)
         conn.set_connect_state()
         conn.set_ciphertext_mtu(self.mtu)
