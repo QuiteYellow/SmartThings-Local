@@ -7,7 +7,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.x509.oid import NameOID
-from OpenSSL import SSL
+from OpenSSL import SSL, crypto
 
 from smartthings_local.protocol.auth import CertificateAuth
 from smartthings_local.protocol.coap import split_dtls
@@ -73,8 +73,8 @@ def _server_connection():
     key = ec.generate_private_key(ec.SECP256R1())
     context = SSL.Context(SSL.DTLS_METHOD)
     context.set_options(SSL.OP_NO_QUERY_MTU)
-    context.use_certificate(_self_signed(key))
-    context.use_privatekey(key)
+    context.use_certificate(crypto.X509.from_cryptography(_self_signed(key)))
+    context.use_privatekey(crypto.PKey.from_cryptography_key(key))
     context.set_verify(SSL.VERIFY_PEER, lambda *_args: True)
     connection = SSL.Connection(context, None)
     connection.set_accept_state()
