@@ -3,6 +3,7 @@ import threading
 import time
 
 import pytest
+from OpenSSL import SSL
 
 from smartthings_local.protocol import dtls_probe as p
 from smartthings_local.protocol import endpoint as _endpoint
@@ -474,6 +475,19 @@ def test_client_hello_flight_is_complete_epoch_zero_dtls():
         record[0] == p._CT_HANDSHAKE and record[13] == 1
         for record in flight
     )
+
+
+def test_client_hello_flight_makes_the_mtu_take_effect(monkeypatch):
+    options = []
+    set_options = SSL.Context.set_options
+    monkeypatch.setattr(
+        SSL.Context, 'set_options',
+        lambda self, value: options.append(value) or set_options(self, value),
+    )
+
+    p._client_hello_flight(mtu=1200)
+
+    assert any(value & SSL.OP_NO_QUERY_MTU for value in options)
 
 
 def test_liveness_classifier_accepts_first_flight_response_classes():

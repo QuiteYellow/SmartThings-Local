@@ -5,8 +5,11 @@ Both the oven (UDP/49154) and the dryer (UDP/49155) speak CoAP-over-DTLS
 with the ECDHE-ECDSA-AES128-GCM-SHA256 cipher and a client cert.
 
 Wire-level details that matter (from local-tools/oven-findings.md §17):
-  * DTLS ciphertext MTU must be 1200; otherwise OpenSSL fragments the
-    client cert across two datagrams and TizenRT drops the second.
+  * DTLS ciphertext MTU is 1200, and takes effect only with
+    OP_NO_QUERY_MTU (see _new_dtls_connection). Without that option
+    OpenSSL sends 256-byte records, and an RSA-2048 client flight goes out
+    as ten datagrams instead of six. A Samsung freezer handled that burst
+    unreliably. The certificate may still span two datagrams.
   * The appliance firmware uses ACK+separate-CON for the larger responses.
     The reader MUST correlate by (token, mid) — not arrival order —
     or interleaved one-shot / OBSERVE traffic mis-attributes.
