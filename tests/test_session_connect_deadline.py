@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import socket
+from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
@@ -141,7 +142,7 @@ def _install_handshake(
         sock.settimeout(kwargs["timeout"])
         return sock, endpoint
 
-    monkeypatch.setattr(dtls_session.SSL, "Context", lambda *_args: object())
+    monkeypatch.setattr(dtls_session.SSL, "Context", lambda *_args: Mock())
     monkeypatch.setattr(
         dtls_session.SSL,
         "Connection",
@@ -251,7 +252,7 @@ def test_context_setup_consumes_the_same_deadline(monkeypatch):
         socket_opened = True
         raise AssertionError("expired setup must not open a socket")
 
-    monkeypatch.setattr(dtls_session.SSL, "Context", lambda *_args: object())
+    monkeypatch.setattr(dtls_session.SSL, "Context", lambda *_args: Mock())
     monkeypatch.setattr(dtls_session.SSL, "Connection", lambda *_args: _Connection())
     monkeypatch.setattr(dtls_session, "open_host_filtered_udp_socket", open_socket)
     monkeypatch.setattr(dtls_session.time, "monotonic", clock.monotonic)
@@ -280,7 +281,7 @@ def test_socket_setup_consumes_the_same_deadline(monkeypatch):
         clock.advance(0.2)
         return sock, endpoint
 
-    monkeypatch.setattr(dtls_session.SSL, "Context", lambda *_args: object())
+    monkeypatch.setattr(dtls_session.SSL, "Context", lambda *_args: Mock())
     monkeypatch.setattr(
         dtls_session.SSL,
         "Connection",

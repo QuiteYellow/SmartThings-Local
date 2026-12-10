@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import socket
+from unittest.mock import Mock
 
 import pytest
 
@@ -218,7 +219,7 @@ def _install_connect(monkeypatch, drive, *, udp_socket=None):
         socket.AF_INET,
         ('192.0.2.10', 5684),
     )
-    monkeypatch.setattr(dtls_session.SSL, 'Context', lambda *_args: object())
+    monkeypatch.setattr(dtls_session.SSL, 'Context', lambda *_args: Mock())
     monkeypatch.setattr(
         dtls_session.SSL,
         'Connection',

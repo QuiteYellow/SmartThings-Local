@@ -7,6 +7,7 @@ import socket
 import threading
 import time
 import traceback
+from unittest.mock import Mock
 
 import pytest
 from OpenSSL import SSL
@@ -86,7 +87,7 @@ def _install_connection(monkeypatch, connection, data_socket, *, on_open=None):
             on_open()
         return data_socket, endpoint
 
-    monkeypatch.setattr(dtls_session.SSL, "Context", lambda *_args: object())
+    monkeypatch.setattr(dtls_session.SSL, "Context", lambda *_args: Mock())
     monkeypatch.setattr(
         dtls_session.SSL,
         "Connection",
@@ -137,7 +138,7 @@ def test_pre_cancelled_connect_stops_before_context_setup(monkeypatch):
 
 def test_cancel_during_context_setup_stops_before_socket_setup(monkeypatch):
     cancel = ConnectCancellation()
-    monkeypatch.setattr(dtls_session.SSL, "Context", lambda *_args: object())
+    monkeypatch.setattr(dtls_session.SSL, "Context", lambda *_args: Mock())
     monkeypatch.setattr(
         dtls_session,
         "open_host_filtered_udp_socket",

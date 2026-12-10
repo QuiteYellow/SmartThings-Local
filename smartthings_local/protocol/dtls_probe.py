@@ -223,6 +223,7 @@ def _client_hello_flight(*, mtu):
     context.set_verify(SSL.VERIFY_PEER, lambda *args: True)
     _configure_classic_certificate_profile(context)
 
+    context.set_options(SSL.OP_NO_QUERY_MTU)  # as a session does
     connection = SSL.Connection(context, None)
     connection.set_connect_state()
     connection.set_ciphertext_mtu(mtu)
@@ -865,6 +866,7 @@ def _diagnostic_connection(
         cert_path=cert_path,
         key_path=key_path,
     )
+    ctx.set_options(SSL.OP_NO_QUERY_MTU)  # as a session does
     conn = SSL.Connection(ctx, None)
     conn.set_connect_state()
     conn.set_ciphertext_mtu(mtu)

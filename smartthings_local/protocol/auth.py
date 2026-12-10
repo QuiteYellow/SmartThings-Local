@@ -74,10 +74,11 @@ def _configure_classic_certificate_profile(context: SSL.Context) -> None:
     An OpenSSL build that offers DTLS 1.3 configures its 1.3 cipher suites
     apart from the classic cipher list, so a narrow classic list alone still
     offers 1.3. On cryptography 51 (OpenSSL 4.1.1) that first ClientHello
-    carries a 1258-byte key share and goes out as seven records, and a Samsung
-    refrigerator fails that handshake (#137). With `OP_NO_TLSv1_3` it is one
-    record. That option shares its bit with `SSL_OP_NO_DTLSv1_3`, so it caps
-    DTLS at 1.2, which is all these appliances speak. On a build that does not
+    carries a 1258-byte key share and went out as seven records (two since
+    `OP_NO_QUERY_MTU`), and a Samsung refrigerator failed that handshake
+    (#137). With `OP_NO_TLSv1_3` it is one record. That option shares its bit
+    with `SSL_OP_NO_DTLSv1_3`, so it caps DTLS at 1.2, which is all these
+    appliances speak. On a build that does not
     offer DTLS 1.3, it changes nothing on the wire.
     """
     context.set_cipher_list(_DTLS_CIPHERS)
