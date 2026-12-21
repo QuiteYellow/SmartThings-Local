@@ -6,6 +6,10 @@ Each line is a behaviour someone chose on purpose, and why. If a result contradi
 
 - `diagnose_dtls_handshake` never enforces trust, whatever credential it gets, `FragmentingCertificateAuth` included. A diagnostic reports the appliance's own alert, and a local refusal hides it. (2026-11-13)
 
+## Certificate minting (`setup_cert.py`)
+
+- Both mint paths write `client.key`, `client.pem`, `client_fullchain.pem`, `client.csr` and `ext.cnf` to a staging directory, and replace the files in `OUT_DIR` only after signing succeeds. On `--fallback`, the serial file `client.srl` is not staged, so a failed run can still advance it; the self-signed path uses no serial file. A failed run otherwise left a new key beside the previous fullchain, a pair that fails as `KEY_VALUES_MISMATCH` wherever it is loaded (#147). (2026-12-17)
+
 ## Certificate contexts
 
 - Every pyOpenSSL certificate context sets `OP_NO_TLSv1_3` and `OP_NO_TICKET`, with a profile or without. On a build that offers DTLS 1.3 the first ClientHello otherwise went out as seven records (counted before `OP_NO_QUERY_MTU`; two with it), and a Samsung refrigerator failed that handshake (#137). These appliances speak DTLS 1.2 only. (2026-12-03)

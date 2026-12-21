@@ -71,8 +71,10 @@ that is an authenticated read, `GET /oic/sec/acl` returning 2.05 rather
 than 4.01, over a `DtlsCoapSession`.
 """
 import argparse
+import contextlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -215,18 +217,56 @@ def run_allow_sha1(cmd):
         os.unlink(conf.name)
 
 
+# The files a mint leaves in out_dir. A mint writes them in a staging
+# directory and moves them into place only after signing succeeds. Otherwise
+# a run that fails half-way leaves a new client.key beside the previous
+# client_fullchain.pem, a pair that fails as KEY_VALUES_MISMATCH (#147).
+_OUTPUT_NAMES = {
+    'key':       'client.key',
+    'csr':       'client.csr',
+    'leaf':      'client.pem',
+    'fullchain': 'client_fullchain.pem',
+    'ext':       'ext.cnf',
+}
+
+
+@contextlib.contextmanager
+def _staged_outputs(out_dir):
+    """Yield (staged, final) path dicts for the files in _OUTPUT_NAMES.
+
+    On a clean exit, each staged file replaces its final path. On an error
+    before that, the final paths stay as they were. The staging directory
+    is removed either way.
+
+    The replacements are separate renames, not one atomic swap. If one of
+    them fails, or the run is interrupted between them, out_dir can hold a
+    new key beside an old fullchain. Re-run the script to repair it.
+    """
+    out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix='.mint-', dir=out))
+    try:
+        staged = {k: staging / name for k, name in _OUTPUT_NAMES.items()}
+        final = {k: out / name for k, name in _OUTPUT_NAMES.items()}
+        yield staged, final
+        for k in _OUTPUT_NAMES:
+            os.replace(staged[k], final[k])
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
 def mint_cert(uuid, ac14k_cert, ac14k_key, chain_files, out_dir):
     """Mint a fresh-keyed client cert with UUID in CN+OU+SAN, signed by
     AC14K_M with SHA-1. Returns dict of output paths."""
-    out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)
-    paths = {
-        'key':       out / 'client.key',
-        'csr':       out / 'client.csr',
-        'leaf':      out / 'client.pem',
-        'fullchain': out / 'client_fullchain.pem',
-        'ext':       out / 'ext.cnf',
-        'srl':       out / 'client.srl',
-    }
+    with _staged_outputs(out_dir) as (paths, final):
+        _mint_cert_into(paths, uuid, ac14k_cert, ac14k_key, chain_files,
+                        Path(out_dir) / 'client.srl')
+    return {**final, 'srl': Path(out_dir) / 'client.srl'}
+
+
+def _mint_cert_into(paths, uuid, ac14k_cert, ac14k_key, chain_files, srl):
+    """mint_cert's steps, writing into the staged `paths`. The serial file
+    `srl` stays in out_dir, so the serial counter survives between runs."""
+    paths = {**paths, 'srl': srl}
 
     paths['ext'].write_text(f"""basicConstraints = CA:FALSE
 keyUsage = digitalSignature, keyEncipherment
@@ -279,8 +319,6 @@ DNS.1 = {uuid}
         parts.append(Path(p).read_text())
     paths['fullchain'].write_text(''.join(parts))
 
-    return paths
-
 
 def mint_self_signed(uuid, out_dir):
     """Mint a self-signed client cert carrying the UUID. Default path.
@@ -303,15 +341,13 @@ def mint_self_signed(uuid, out_dir):
     so both paths drop into the same README, bridge config and deploy
     steps.
     """
-    out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)
-    paths = {
-        'key':       out / 'client.key',
-        'csr':       out / 'client.csr',
-        'leaf':      out / 'client.pem',
-        'fullchain': out / 'client_fullchain.pem',
-        'ext':       out / 'ext.cnf',
-    }
+    with _staged_outputs(out_dir) as (paths, final):
+        _mint_self_signed_into(paths, uuid)
+    return final
 
+
+def _mint_self_signed_into(paths, uuid):
+    """mint_self_signed's steps, writing into the staged `paths`."""
     # Subject/SAN carry only the UUID. Standard EKU, no vendor OIDs, no
     # org/country -- all verified cosmetic on hardware.
     paths['ext'].write_text(f"""basicConstraints = CA:FALSE
@@ -341,7 +377,6 @@ DNS.1 = {uuid}
          '-extfile', str(paths['ext']), '-sha256'])
 
     paths['fullchain'].write_text(paths['leaf'].read_text())
-    return paths
 
 
 def resolve_ac14k_inputs(out_dir):

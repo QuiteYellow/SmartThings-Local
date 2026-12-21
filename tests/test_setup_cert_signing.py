@@ -103,6 +103,72 @@ def test_mint_cert_surfaces_openssl_error(tmp_path):
     assert len(str(exc.value)) > 40  # includes detail, not just an exit code
 
 
+def _outputs(paths):
+    return {name: paths[name].read_bytes() for name in ("key", "leaf", "fullchain")}
+
+
+def _fail_signing(monkeypatch):
+    """Make every `openssl x509 -req` fail, as a SHA-1 policy block does."""
+    real_run = setup_cert.run
+
+    def fake_run(cmd, **kw):
+        if cmd[:3] == ["openssl", "x509", "-req"]:
+            raise setup_cert.CommandError("error: signing refused")
+        return real_run(cmd, **kw)
+
+    monkeypatch.setattr(setup_cert, "run", fake_run)
+    monkeypatch.setattr(setup_cert, "run_allow_sha1", fake_run)
+
+
+def test_failed_fallback_rerun_keeps_the_previous_pair(tmp_path, monkeypatch):
+    """A re-run that fails to sign must not leave a new client.key beside
+    the old client_fullchain.pem: that pair fails as KEY_VALUES_MISMATCH
+    wherever it is loaded (issue #147)."""
+    ca_cert, ca_key = _make_ca(tmp_path)
+    out = tmp_path / "out"
+    before = _outputs(setup_cert.mint_cert(UUID, ca_cert, ca_key, [ca_cert], out))
+
+    _fail_signing(monkeypatch)
+    with pytest.raises(setup_cert.CommandError):
+        setup_cert.mint_cert(UUID, ca_cert, ca_key, [ca_cert], out)
+
+    paths = {"key": out / "client.key", "leaf": out / "client.pem",
+             "fullchain": out / "client_fullchain.pem"}
+    assert _outputs(paths) == before
+    assert sorted(p.name for p in out.iterdir() if p.name.startswith(".")) == []
+
+
+def test_failed_self_signed_rerun_keeps_the_previous_pair(tmp_path, monkeypatch):
+    """The same for the default path, which also writes its key before it
+    signs."""
+    out = tmp_path / "out"
+    before = _outputs(setup_cert.mint_self_signed(UUID, out))
+
+    _fail_signing(monkeypatch)
+    with pytest.raises(setup_cert.CommandError):
+        setup_cert.mint_self_signed(UUID, out)
+
+    paths = {"key": out / "client.key", "leaf": out / "client.pem",
+             "fullchain": out / "client_fullchain.pem"}
+    assert _outputs(paths) == before
+    assert sorted(p.name for p in out.iterdir() if p.name.startswith(".")) == []
+
+
+def test_minted_key_belongs_to_the_fullchain_leaf(tmp_path):
+    """client.key is the private key of the first certificate in
+    client_fullchain.pem, on both paths."""
+    ca_cert, ca_key = _make_ca(tmp_path)
+    for paths in (setup_cert.mint_self_signed(UUID, tmp_path / "ss"),
+                  setup_cert.mint_cert(UUID, ca_cert, ca_key, [ca_cert], tmp_path / "fb")):
+        cert_pub = subprocess.run(
+            ["openssl", "x509", "-in", str(paths["fullchain"]), "-noout", "-pubkey"],
+            check=True, capture_output=True, text=True).stdout
+        key_pub = subprocess.run(
+            ["openssl", "pkey", "-in", str(paths["key"]), "-pubout"],
+            check=True, capture_output=True, text=True).stdout
+        assert cert_pub == key_pub
+
+
 def test_mint_cert_retries_when_sha1_signing_blocked(tmp_path, monkeypatch):
     """Simulate a Fedora/RHEL crypto policy rejecting SHA-1: the first
     (plain) signing attempt fails, and the SHA-1-override retry recovers."""
