@@ -20,6 +20,8 @@ import smartthings_local.protocol.dtls_session as dtls_session
 from smartthings_local.errors import FragmentLimitTimeoutError
 from smartthings_local.protocol.coap import (
     BLOCK2,
+    OBSERVE,
+    OBSERVE_REGISTER,
     SIZE2,
     TYPE_ACK,
     TYPE_CON,
@@ -174,3 +176,107 @@ def test_the_primed_size_is_the_largest_that_fits(limit, expected):
 def test_a_length_too_small_for_any_block_is_refused():
     with pytest.raises(ValueError, match="no Block2 size fits"):
         _block2_szx(30)
+
+
+# An Observe register is a GET, so its response meets the same limit. Without
+# a primer, a 1611-byte /course/vs/0 got no response and the session was lost
+# (localthings#1154). The fake treats the register like the plain GET above.
+
+_COURSE = bytes(index % 251 for index in range(1611))
+
+
+def _observe_session(limit, monkeypatch, **appliance_kwargs):
+    session, appliance = _session(limit, body=_COURSE, **appliance_kwargs)
+    refetches = []
+    monkeypatch.setattr(
+        session, "_queue_refetch",
+        lambda href, query=(), **kwargs: refetches.append((href, kwargs)))
+    return session, appliance, refetches
+
+
+def _observe(options):
+    return [value for number, value in options if number == OBSERVE]
+
+
+@pytest.mark.parametrize("limit, szx", [(512, 4), (1024, 5)])
+def test_an_observe_register_is_primed_on_its_own_token(
+        limit, szx, monkeypatch):
+    session, appliance, refetches = _observe_session(limit, monkeypatch)
+    tokens = []
+    send = session._send_dgram
+
+    def record(datagram):
+        tokens.append(parse_coap(datagram)[3])
+        send(datagram)
+
+    session._send_dgram = record
+
+    tok = session.subscribe(["course", "vs", "0"])
+
+    assert appliance.dropped == []
+    (primer_type, primer), (register_type, register) = appliance.requests
+    assert primer_type == TYPE_NON and _block2(primer) == (0, False, szx)
+    assert _observe(primer) == []
+    assert register_type == TYPE_CON and _block2(register) is None
+    assert _observe(register) == [OBSERVE_REGISTER]
+    assert tokens == [tok, tok]
+    # Block 0 arrived with M=1, so the whole body is read again.
+    assert refetches == [
+        ("/course/vs/0", {"legacy": False, "registration": True})]
+
+
+def test_without_the_primer_the_register_response_cannot_arrive(monkeypatch):
+    monkeypatch.setattr(dtls_session, "_block2_szx", lambda _limit: None)
+    session, appliance, refetches = _observe_session(1024, monkeypatch)
+
+    session.subscribe(["course", "vs", "0"])
+
+    assert appliance.dropped and min(appliance.dropped) > 1024
+    assert refetches == []
+
+
+def test_without_a_limit_the_register_is_not_primed(monkeypatch):
+    session, appliance, _refetches = _observe_session(None, monkeypatch)
+
+    session.subscribe(["course", "vs", "0"])
+
+    [(register_type, register)] = appliance.requests
+    assert register_type == TYPE_CON and _observe(register) == [OBSERVE_REGISTER]
+
+
+def test_a_server_that_answers_the_primer_gets_block2_on_the_register(
+        monkeypatch):
+    """Such a server stores no size, so the register carries Block2 NUM 0 at
+    the primed size, and its block 0 then fits.
+
+    The primer's answer is block 0 with M=1 on the observe token, so on the
+    observe path it would queue a second refetch. Exactly one refetch means
+    it stayed off that path."""
+    session, appliance, refetches = _observe_session(
+        1024, monkeypatch, answers_primer=True)
+    delivered = []
+    session.on_notification = lambda href, payload: delivered.append(href)
+
+    session.subscribe(["course", "vs", "0"])
+
+    assert appliance.dropped == []
+    (primer_type, primer), (register_type, register) = appliance.requests
+    assert primer_type == TYPE_NON and _block2(primer) == (0, False, 5)
+    assert register_type == TYPE_CON and _block2(register) == (0, False, 5)
+    assert _observe(register) == [OBSERVE_REGISTER]
+    assert refetches == [
+        ("/course/vs/0", {"legacy": False, "registration": True})]
+    assert delivered == [] and session._pending == {}
+
+
+def test_a_primer_that_cannot_be_sent_retires_the_token(monkeypatch):
+    session, _appliance, _refetches = _observe_session(1024, monkeypatch)
+
+    def refuse(_datagram):
+        raise OSError("network is down")
+
+    session._send_dgram = refuse
+
+    with pytest.raises(OSError):
+        session.subscribe(["course", "vs", "0"])
+    assert session._observe_tokens == {} and session._pending == {}
