@@ -12,10 +12,12 @@ Samsung items array on /temperatures/vs/0. Reads prefer the numeric OCF
 resources. Each carries its own unit (`units` on the OCF resource,
 `x.com.samsung.da.unit` on an item), and LocalThings found the same
 fields in °F on some fridges, so a reading is converted from the unit
-it states rather than assumed to be °C. Setpoint WRITES go through the
-/temperatures/vs/0 items array read-modify-write, mirroring the oven's
-proven pattern (Samsung's write semantics on the items array are
-replace-not-merge).
+it states rather than assumed to be °C. A setpoint WRITE posts one item
+to /temperatures/vs/0: the matched item's x.com.samsung.da.id and the new
+desired value. That is the request LocalThings 0.42.0 sends, and an
+RF32CB532012EM (TP1X_REF_21K) took setpoints from it (PR #148,
+2026-12-21). The oven sample posts its whole items array instead; that
+was never measured on a fridge.
 
 Not the same class as fridge.py: that one is the older ARTIK051 family,
 with a different resource tree (/doors/vs/0, /mode/vs/0, /sabbath/vs/0)
@@ -367,20 +369,11 @@ def build_discovery(topic_prefix, ha_prefix, device_name):
 
 
 # --- MQTT command handlers --------------------------------------------
-def _temps_items_copy(links):
-    """Copy of the /temperatures/vs/0 items array, or None if not
-    seeded yet. Samsung's write semantics on the items array are
-    replace-not-merge, so handlers modify a copy and POST all items."""
-    rep = links.get('/temperatures/vs/0') or {}
-    items = rep.get('x.com.samsung.da.items') or []
-    return [dict(it) for it in items] if items else None
-
-
 def command_handlers(state=None):
     """topic_suffix → fn(payload, links) → (path_segs, body_dict) | None.
 
-    Setpoints are read-modify-write on the /temperatures/vs/0 items
-    array (matched by description, not index). The rapid/ice-maker
+    A setpoint posts one /temperatures/vs/0 item: the id of the item
+    whose description matches, and the new desired value. The rapid/ice-maker
     toggles are single-field writes; if the firmware reverts them the
     bridge's optimistic-publish-then-verify pattern surfaces that in HA
     within the fetchback window. `state` is accepted and ignored: this
@@ -399,23 +392,23 @@ def command_handlers(state=None):
                 return None
             if not (mn <= temp <= mx):
                 return None
-            items = _temps_items_copy(links)
-            if items is None:
+            item = _temps_item(links, description)
+            if item is None:
                 return None
-            for it in items:
-                if it.get('x.com.samsung.da.description') == description:
-                    # The payload and bounds are °C. A board reporting
-                    # °F would read the same number as °F, so refuse
-                    # rather than convert a write nobody has measured.
-                    unit = str(it.get('x.com.samsung.da.unit') or '')
-                    if not unit.strip().upper().startswith('C'):
-                        return None
-                    it['x.com.samsung.da.desired'] = str(temp)
-                    break
-            else:
+            # The payload and bounds are °C. A board reporting °F would
+            # read the same number as °F, so refuse rather than convert a
+            # write nobody has measured.
+            unit = str(item.get('x.com.samsung.da.unit') or '')
+            if not unit.strip().upper().startswith('C'):
+                return None
+            item_id = item.get('x.com.samsung.da.id')
+            if item_id is None:
                 return None
             return ['temperatures', 'vs', '0'], {
-                'x.com.samsung.da.items': items,
+                'x.com.samsung.da.items': [{
+                    'x.com.samsung.da.id': item_id,
+                    'x.com.samsung.da.desired': str(temp),
+                }],
             }
         return handler
 
