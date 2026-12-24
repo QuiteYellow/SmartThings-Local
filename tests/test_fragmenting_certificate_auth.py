@@ -296,10 +296,12 @@ def test_the_provider_completes_a_handshake_and_verifies_the_peer(chain):
 
     context = SSL.Context(SSL.DTLS_METHOD)
     context.set_cipher_list(b"ECDHE-ECDSA-AES128-GCM-SHA256:@SECLEVEL=0")
-    context.use_certificate(chain.leaf)
-    context.add_extra_chain_cert(chain.intermediate)
+    context.use_certificate(chain.leaf.to_cryptography())
+    context.add_extra_chain_cert(chain.intermediate.to_cryptography())
     context.use_privatekey(
-        crypto.load_privatekey(crypto.FILETYPE_PEM, chain.private_key_pem)
+        serialization.load_pem_private_key(
+            chain.private_key_pem.encode(), password=None
+        )
     )
     context.set_verify(SSL.VERIFY_PEER, lambda *_: True)
     server = SSL.Connection(context, None)

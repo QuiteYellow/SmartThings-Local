@@ -50,20 +50,32 @@ def _verify_peer(_connection, _certificate, _error, _depth, ok):
     return ok
 
 
+def _certificate_for_context(block: bytes):
+    """Parse one PEM certificate with OpenSSL, as a `cryptography` object.
+
+    From pyOpenSSL 24.3 the context methods warn on pyOpenSSL's own `X509`
+    on every call, and a context is built on every connect (localthings#1240).
+    A certificate that `cryptography` refuses raises `ValueError`, as it does
+    in `_load_client_credential`.
+    """
+    return crypto.load_certificate(crypto.FILETYPE_PEM, block).to_cryptography()
+
+
 def _load_pem_chain(ctx: SSL.Context, cert_pem: str, key_pem: str) -> None:
-    """Load a PEM certificate chain and private key into a context in memory."""
+    """Load a PEM certificate chain and private key into a context in memory.
+
+    OpenSSL parses the PEM, so a malformed block fails as it always has.
+    """
     certificates = _PEM_CERT_RE.findall(cert_pem.encode())
     if not certificates:
         raise ValueError("No certificates found in cert_pem")
-    ctx.use_certificate(
-        crypto.load_certificate(crypto.FILETYPE_PEM, certificates[0])
-    )
+    ctx.use_certificate(_certificate_for_context(certificates[0]))
     for extra in certificates[1:]:
-        ctx.add_extra_chain_cert(
-            crypto.load_certificate(crypto.FILETYPE_PEM, extra)
-        )
+        ctx.add_extra_chain_cert(_certificate_for_context(extra))
     ctx.use_privatekey(
-        crypto.load_privatekey(crypto.FILETYPE_PEM, key_pem.encode())
+        crypto.load_privatekey(
+            crypto.FILETYPE_PEM, key_pem.encode()
+        ).to_cryptography_key()
     )
     ctx.check_privatekey()
 
@@ -397,10 +409,11 @@ class SamsungServerProfile:
                     "OpenSSL rejected the Samsung server certificate profile"
                 )
         else:
-            # pyOpenSSL 23.1 does not expose SSL_CTX_set1_curves_list. Its
-            # public set_tmp_ecdh fallback produces the same single P-256
+            # The OpenSSL binding comes from `cryptography`, and releases
+            # before 47 do not expose SSL_CTX_set1_curves_list. The public
+            # set_tmp_ecdh fallback produces the same single P-256
             # supported-groups ClientHello extension; wire-level tests protect
-            # that compatibility path. Newer pyOpenSSL uses the exact setter.
+            # that compatibility path. Newer builds use the exact setter.
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", DeprecationWarning)

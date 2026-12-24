@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import warnings
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -293,17 +294,22 @@ def _configured_certificate_server_context(chain) -> SSL.Context:
     certificates = auth_module._PEM_CERT_RE.findall(
         chain.certificate_pem.encode()
     )
-    context.use_certificate(
-        crypto.load_certificate(crypto.FILETYPE_PEM, certificates[0])
-    )
-    for certificate in certificates[1:]:
-        context.add_extra_chain_cert(
-            crypto.load_certificate(crypto.FILETYPE_PEM, certificate)
+    # This context plays the appliance, and some fixtures give it a non-DER
+    # leaf that newer cryptography releases cannot parse. Only OpenSSL's own
+    # objects carry that leaf, and pyOpenSSL warns on them.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        context.use_certificate(
+            crypto.load_certificate(crypto.FILETYPE_PEM, certificates[0])
         )
+        for certificate in certificates[1:]:
+            context.add_extra_chain_cert(
+                crypto.load_certificate(crypto.FILETYPE_PEM, certificate)
+            )
     context.use_privatekey(
-        crypto.load_privatekey(
-            crypto.FILETYPE_PEM,
+        serialization.load_pem_private_key(
             chain.private_key_pem.encode(),
+            password=None,
         )
     )
     context.check_privatekey()
