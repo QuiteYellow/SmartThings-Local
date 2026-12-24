@@ -53,14 +53,19 @@ class _Appliance:
     """Answers GETs the way the measured firmware does.
 
     ``answers_primer`` switches to a server that answers a Block2 NUM 0
-    request directly, as RFC 7959 §2.4 describes.
+    request directly, as RFC 7959 §2.4 describes. ``observe`` adds an
+    Observe option to the answer of a register, as the dryer sent on
+    2026-12-21. ``code`` answers every request with that code and no body.
     """
 
-    def __init__(self, session, limit, body=_BODY, *, answers_primer=False):
+    def __init__(self, session, limit, body=_BODY, *, answers_primer=False,
+                 observe=False, code=0x45):
         self.session = session
         self.limit = limit
         self.body = body
         self.answers_primer = answers_primer
+        self.observe = observe
+        self.code = code
         self.stored_szx = {}
         self.requests = []
         self.dropped = []
@@ -70,6 +75,13 @@ class _Appliance:
         self.requests.append((mtype, options))
         blocks = [value for number, value in options if number == BLOCK2]
         reply_type = TYPE_ACK if mtype == TYPE_CON else TYPE_NON
+        if self.code != 0x45:
+            self.session._dispatch_coap(
+                build_coap(reply_type, self.code, mid, token, [], b""))
+            return
+        registers = [value for number, value in options if number == OBSERVE]
+        observe = ([(OBSERVE, b"\x05")] if self.observe and registers
+                   else [])
         if blocks:
             num, _more, szx = block_fields(blocks[0])
             if num == 0 and not self.answers_primer:
@@ -79,12 +91,13 @@ class _Appliance:
         else:
             num, szx = 0, self.stored_szx.get(token, 6)
         if len(self.body) <= 1024 and num == 0:
-            reply = build_coap(reply_type, 0x45, mid, token, [], self.body)
+            reply = build_coap(
+                reply_type, 0x45, mid, token, observe, self.body)
         else:
             size = 1 << (szx + 4)
             chunk = self.body[num * size:(num + 1) * size]
             more = (num + 1) * size < len(self.body)
-            reply_options = [(BLOCK2, block_value(num, more, szx))]
+            reply_options = observe + [(BLOCK2, block_value(num, more, szx))]
             if num == 0:
                 reply_options.append((SIZE2, len(self.body).to_bytes(2, "big")))
             reply = build_coap(reply_type, 0x45, mid, token, reply_options, chunk)
@@ -198,10 +211,12 @@ def _observe(options):
     return [value for number, value in options if number == OBSERVE]
 
 
+@pytest.mark.parametrize("observe", [False, True])
 @pytest.mark.parametrize("limit, szx", [(512, 4), (1024, 5)])
 def test_an_observe_register_is_primed_on_its_own_token(
-        limit, szx, monkeypatch):
-    session, appliance, refetches = _observe_session(limit, monkeypatch)
+        limit, szx, observe, monkeypatch):
+    session, appliance, refetches = _observe_session(
+        limit, monkeypatch, observe=observe)
     tokens = []
     send = session._send_dgram
 
@@ -223,6 +238,9 @@ def test_an_observe_register_is_primed_on_its_own_token(
     # Block 0 arrived with M=1, so the whole body is read again.
     assert refetches == [
         ("/course/vs/0", {"legacy": False, "registration": True})]
+    # Each answer takes its own branch of the dispatcher.
+    assert (tok in session._observe_sequences) is observe
+    assert (tok in session._observe_plain_response_mids) is not observe
 
 
 def test_without_the_primer_the_register_response_cannot_arrive(monkeypatch):
@@ -267,6 +285,19 @@ def test_a_server_that_answers_the_primer_gets_block2_on_the_register(
     assert refetches == [
         ("/course/vs/0", {"legacy": False, "registration": True})]
     assert delivered == [] and session._pending == {}
+
+
+def test_an_error_answer_to_the_primer_puts_no_block2_on_the_register(
+        monkeypatch):
+    session, appliance, _refetches = _observe_session(
+        1024, monkeypatch, answers_primer=True, code=0x84)
+
+    session.subscribe(["course", "vs", "0"])
+
+    (_primer_type, primer), (_register_type, register) = appliance.requests
+    assert _block2(primer) == (0, False, 5)
+    assert _block2(register) is None
+    assert _observe(register) == [OBSERVE_REGISTER]
 
 
 def test_a_primer_that_cannot_be_sent_retires_the_token(monkeypatch):

@@ -2236,10 +2236,16 @@ class DtlsCoapSession:
         callbacks. That answer starts no relation, because the primer has no
         Observe option, so it is discarded. A server that answers a Block2
         NUM 0 request stores no size for the next one, so the register must
-        carry Block2 itself: this returns the SZX for that, or None. The
-        measured firmware never answers the primer, and its first-block
-        branch would not pass a register that carries Block2 to the handler,
-        so it gets None.
+        carry Block2 itself: this returns the SZX for that, or None. Only a
+        2.xx answer counts, because an error says nothing about stored sizes;
+        the register then goes out without Block2, and its own answer reaches
+        the caller. The measured firmware never answers the primer, and its
+        first-block branch would not pass a register that carries Block2 to
+        the handler, so it gets None.
+
+        The fork keeps the primed size for 60 s (cablockwisetransfer.c:56),
+        so the primer covers the register's response and notifications in
+        that window, not the whole life of the relation.
 
         An answer after the wait reaches the observe path as a plain 2.05 and
         counts as the register's response. If the real response then also has
@@ -2258,7 +2264,9 @@ class DtlsCoapSession:
                 tok, ev, container, path_segs, query, ())
         finally:
             self._unregister_pending_request(tok, mid, exchange)
-        return szx if answered is not None else None
+        if answered is None or answered.code >> 5 != 2:
+            return None
+        return szx
 
     @property
     def negotiated_fragment_length(self):
