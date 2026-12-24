@@ -20,6 +20,8 @@ import smartthings_local.protocol.dtls_session as dtls_session
 from smartthings_local.errors import FragmentLimitTimeoutError
 from smartthings_local.protocol.coap import (
     BLOCK2,
+    OBSERVE,
+    OBSERVE_REGISTER,
     SIZE2,
     TYPE_ACK,
     TYPE_CON,
@@ -51,14 +53,19 @@ class _Appliance:
     """Answers GETs the way the measured firmware does.
 
     ``answers_primer`` switches to a server that answers a Block2 NUM 0
-    request directly, as RFC 7959 §2.4 describes.
+    request directly, as RFC 7959 §2.4 describes. ``observe`` adds an
+    Observe option to the answer of a register, as the dryer sent on
+    2026-12-21. ``code`` answers every request with that code and no body.
     """
 
-    def __init__(self, session, limit, body=_BODY, *, answers_primer=False):
+    def __init__(self, session, limit, body=_BODY, *, answers_primer=False,
+                 observe=False, code=0x45):
         self.session = session
         self.limit = limit
         self.body = body
         self.answers_primer = answers_primer
+        self.observe = observe
+        self.code = code
         self.stored_szx = {}
         self.requests = []
         self.dropped = []
@@ -68,6 +75,13 @@ class _Appliance:
         self.requests.append((mtype, options))
         blocks = [value for number, value in options if number == BLOCK2]
         reply_type = TYPE_ACK if mtype == TYPE_CON else TYPE_NON
+        if self.code != 0x45:
+            self.session._dispatch_coap(
+                build_coap(reply_type, self.code, mid, token, [], b""))
+            return
+        registers = [value for number, value in options if number == OBSERVE]
+        observe = ([(OBSERVE, b"\x05")] if self.observe and registers
+                   else [])
         if blocks:
             num, _more, szx = block_fields(blocks[0])
             if num == 0 and not self.answers_primer:
@@ -77,12 +91,13 @@ class _Appliance:
         else:
             num, szx = 0, self.stored_szx.get(token, 6)
         if len(self.body) <= 1024 and num == 0:
-            reply = build_coap(reply_type, 0x45, mid, token, [], self.body)
+            reply = build_coap(
+                reply_type, 0x45, mid, token, observe, self.body)
         else:
             size = 1 << (szx + 4)
             chunk = self.body[num * size:(num + 1) * size]
             more = (num + 1) * size < len(self.body)
-            reply_options = [(BLOCK2, block_value(num, more, szx))]
+            reply_options = observe + [(BLOCK2, block_value(num, more, szx))]
             if num == 0:
                 reply_options.append((SIZE2, len(self.body).to_bytes(2, "big")))
             reply = build_coap(reply_type, 0x45, mid, token, reply_options, chunk)
@@ -174,3 +189,125 @@ def test_the_primed_size_is_the_largest_that_fits(limit, expected):
 def test_a_length_too_small_for_any_block_is_refused():
     with pytest.raises(ValueError, match="no Block2 size fits"):
         _block2_szx(30)
+
+
+# An Observe register is a GET, so its response meets the same limit. Without
+# a primer, a 1611-byte /course/vs/0 got no response and the session was lost
+# (localthings#1154). The fake treats the register like the plain GET above.
+
+_COURSE = bytes(index % 251 for index in range(1611))
+
+
+def _observe_session(limit, monkeypatch, **appliance_kwargs):
+    session, appliance = _session(limit, body=_COURSE, **appliance_kwargs)
+    refetches = []
+    monkeypatch.setattr(
+        session, "_queue_refetch",
+        lambda href, query=(), **kwargs: refetches.append((href, kwargs)))
+    return session, appliance, refetches
+
+
+def _observe(options):
+    return [value for number, value in options if number == OBSERVE]
+
+
+@pytest.mark.parametrize("observe", [False, True])
+@pytest.mark.parametrize("limit, szx", [(512, 4), (1024, 5)])
+def test_an_observe_register_is_primed_on_its_own_token(
+        limit, szx, observe, monkeypatch):
+    session, appliance, refetches = _observe_session(
+        limit, monkeypatch, observe=observe)
+    tokens = []
+    send = session._send_dgram
+
+    def record(datagram):
+        tokens.append(parse_coap(datagram)[3])
+        send(datagram)
+
+    session._send_dgram = record
+
+    tok = session.subscribe(["course", "vs", "0"])
+
+    assert appliance.dropped == []
+    (primer_type, primer), (register_type, register) = appliance.requests
+    assert primer_type == TYPE_NON and _block2(primer) == (0, False, szx)
+    assert _observe(primer) == []
+    assert register_type == TYPE_CON and _block2(register) is None
+    assert _observe(register) == [OBSERVE_REGISTER]
+    assert tokens == [tok, tok]
+    # Block 0 arrived with M=1, so the whole body is read again.
+    assert refetches == [
+        ("/course/vs/0", {"legacy": False, "registration": True})]
+    # Each answer takes its own branch of the dispatcher.
+    assert (tok in session._observe_sequences) is observe
+    assert (tok in session._observe_plain_response_mids) is not observe
+
+
+def test_without_the_primer_the_register_response_cannot_arrive(monkeypatch):
+    monkeypatch.setattr(dtls_session, "_block2_szx", lambda _limit: None)
+    session, appliance, refetches = _observe_session(1024, monkeypatch)
+
+    session.subscribe(["course", "vs", "0"])
+
+    assert appliance.dropped and min(appliance.dropped) > 1024
+    assert refetches == []
+
+
+def test_without_a_limit_the_register_is_not_primed(monkeypatch):
+    session, appliance, _refetches = _observe_session(None, monkeypatch)
+
+    session.subscribe(["course", "vs", "0"])
+
+    [(register_type, register)] = appliance.requests
+    assert register_type == TYPE_CON and _observe(register) == [OBSERVE_REGISTER]
+
+
+def test_a_server_that_answers_the_primer_gets_block2_on_the_register(
+        monkeypatch):
+    """Such a server stores no size, so the register carries Block2 NUM 0 at
+    the primed size, and its block 0 then fits.
+
+    The primer's answer is block 0 with M=1 on the observe token, so on the
+    observe path it would queue a second refetch. Exactly one refetch means
+    it stayed off that path."""
+    session, appliance, refetches = _observe_session(
+        1024, monkeypatch, answers_primer=True)
+    delivered = []
+    session.on_notification = lambda href, payload: delivered.append(href)
+
+    session.subscribe(["course", "vs", "0"])
+
+    assert appliance.dropped == []
+    (primer_type, primer), (register_type, register) = appliance.requests
+    assert primer_type == TYPE_NON and _block2(primer) == (0, False, 5)
+    assert register_type == TYPE_CON and _block2(register) == (0, False, 5)
+    assert _observe(register) == [OBSERVE_REGISTER]
+    assert refetches == [
+        ("/course/vs/0", {"legacy": False, "registration": True})]
+    assert delivered == [] and session._pending == {}
+
+
+def test_an_error_answer_to_the_primer_puts_no_block2_on_the_register(
+        monkeypatch):
+    session, appliance, _refetches = _observe_session(
+        1024, monkeypatch, answers_primer=True, code=0x84)
+
+    session.subscribe(["course", "vs", "0"])
+
+    (_primer_type, primer), (_register_type, register) = appliance.requests
+    assert _block2(primer) == (0, False, 5)
+    assert _block2(register) is None
+    assert _observe(register) == [OBSERVE_REGISTER]
+
+
+def test_a_primer_that_cannot_be_sent_retires_the_token(monkeypatch):
+    session, _appliance, _refetches = _observe_session(1024, monkeypatch)
+
+    def refuse(_datagram):
+        raise OSError("network is down")
+
+    session._send_dgram = refuse
+
+    with pytest.raises(OSError):
+        session.subscribe(["course", "vs", "0"])
+    assert session._observe_tokens == {} and session._pending == {}

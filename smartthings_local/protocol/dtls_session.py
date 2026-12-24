@@ -2221,6 +2221,53 @@ class DtlsCoapSession:
             raise error
         return None
 
+    def _prime_observe_register(self, tok, path_segs, query):
+        """Set the size of block 0 before an Observe register.
+
+        The register is a GET, so under a fragment length its response has
+        the same limit as block 0 of a read (see _send_block2_primer). An
+        unprimed register for a 1611-byte representation got no response, and
+        the session was lost (localthings#1154: a washer at a negotiated
+        length of 1024). The primer goes on the observe token, and the
+        register then uses the same token.
+
+        The primer is registered as a one-shot request while it waits, so a
+        server that answers it within the wait does not reach the observe
+        callbacks. That answer starts no relation, because the primer has no
+        Observe option, so it is discarded. A server that answers a Block2
+        NUM 0 request stores no size for the next one, so the register must
+        carry Block2 itself: this returns the SZX for that, or None. Only a
+        2.xx answer counts, because an error says nothing about stored sizes;
+        the register then goes out without Block2, and its own answer reaches
+        the caller. The measured firmware never answers the primer, and its
+        first-block branch would not pass a register that carries Block2 to
+        the handler, so it gets None.
+
+        The fork keeps the primed size for 60 s (cablockwisetransfer.c:56),
+        so the primer covers the register's response and notifications in
+        that window, not the whole life of the relation.
+
+        An answer after the wait reaches the observe path as a plain 2.05 and
+        counts as the register's response. If the real response then also has
+        no Observe option, the relation is treated as legacy. The measured
+        firmware does not answer late either. Does nothing when no primer is
+        needed.
+        """
+        szx = _block2_szx(self.negotiated_fragment_length)
+        if szx is None:
+            return None
+        ev = threading.Event()
+        container = {}
+        mid, exchange = self._register_pending_request(tok, ev, container)
+        try:
+            answered = self._send_block2_primer(
+                tok, ev, container, path_segs, query, ())
+        finally:
+            self._unregister_pending_request(tok, mid, exchange)
+        if answered is None or answered.code >> 5 != 2:
+            return None
+        return szx
+
     @property
     def negotiated_fragment_length(self):
         """The DTLS fragment length in force, or None.
@@ -2826,6 +2873,9 @@ class DtlsCoapSession:
         notification and all subsequent state-change notifications
         will fire on_notification(href, payload_bytes).
 
+        Under a negotiated fragment length the register is primed the way
+        a read is, on its own token, so it waits 0.3 s before it is sent.
+
         Returns the token used (in case the caller wants to deregister
         later)."""
         with self._observe_operation_lock:
@@ -2847,16 +2897,20 @@ class DtlsCoapSession:
             tok = self._next_available_observe_tok_locked()
             self._observe_tokens[tok] = href
             self._observe_queries[tok] = query
-            try:
-                mid = self._next_available_mid_locked()
-            except Exception:
+        try:
+            register_szx = self._prime_observe_register(tok, path_segs, query)
+            mid = self._next_mid()
+        except Exception:
+            with self._state_lock:
                 self._retire_observe_token_locked(tok)
-                raise
+            raise
         opts = [(URI_PATH, s.encode()) for s in path_segs]
         for value in query:
             opts.append((URI_QUERY, value.encode()))
         opts.append((OBSERVE, OBSERVE_REGISTER))
         opts.append((ACCEPT, CF_CBOR))
+        if register_szx is not None:
+            opts.append((BLOCK2, block_value(0, False, register_szx)))
         try:
             self._send_dgram(
                 build_coap(TYPE_CON, METHOD_GET, mid, tok, opts))
