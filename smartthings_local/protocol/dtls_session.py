@@ -207,6 +207,15 @@ def _block2_szx(limit):
 # hardware run used between the two requests.
 _PRIMER_SETTLE_S = 0.3
 
+# The Accept value of the request that checks whether a primed read that drew
+# nothing was for a missing resource (#155). The firmware answers a format it
+# does not serve with 4.06 when the resource exists and 4.04 when it does not,
+# both with no body, so the answer fits any fragment length. Measured on a
+# dryer on 2026-12-24: /hass/state/vs/0 4.04 in 0.1 s, /device/0 4.06 in
+# 0.4 s, and the session answered normally afterwards.
+_EXISTENCE_PROBE_ACCEPT = (10000).to_bytes(2, 'big')
+_EXISTENCE_PROBE_WAIT_S = 2.0
+
 
 # Base per-attempt wait for a write retransmission, doubled per attempt
 # (RFC 7252 §4.2). Retransmission itself is off by default: a device that
@@ -1954,6 +1963,12 @@ class DtlsCoapSession:
         dialect. The appliances measured here decline Accept 10000 with
         4.06, so that is a deliberate closure and not a gap.
 
+        Under a negotiated fragment length, a resource the appliance does
+        not serve draws no answer to the primed read. Before that read
+        raises ``FragmentLimitTimeoutError``, one more GET asks for a format
+        the appliance does not serve. If that answer is 4.04, ``get()``
+        returns it. This adds up to two seconds to such a read.
+
         ``max_payload_bytes`` and ``max_blocks`` set the two reassembly
         caps for this call only. ``None``, the default for both, keeps
         the caps every other read gets: ``MAX_BLOCK2_PAYLOAD_BYTES``
@@ -1980,10 +1995,58 @@ class DtlsCoapSession:
         max_payload_bytes = _validated_block2_limit(
             max_payload_bytes, name='max_payload_bytes')
         max_blocks = _validated_block2_limit(max_blocks, name='max_blocks')
-        code, blob, _blocks, _tok = self._blockwise_get(
-            path_segs, query, timeout, extra_options=extra_options,
-            max_payload_bytes=max_payload_bytes, max_blocks=max_blocks)
+        try:
+            code, blob, _blocks, _tok = self._blockwise_get(
+                path_segs, query, timeout, extra_options=extra_options,
+                max_payload_bytes=max_payload_bytes, max_blocks=max_blocks)
+        except FragmentLimitTimeoutError:
+            missing = self._missing_resource_answer(
+                path_segs, query, extra_options)
+            if missing is None:
+                raise
+            return missing
         return code, blob
+
+    def _missing_resource_answer(self, path_segs, query, extra_options):
+        """Return (4.04, payload) when a primed read drew nothing because
+        the resource is missing, else None.
+
+        After a primer, the firmware answers neither the primer nor the plain
+        GET for a resource it does not serve (#155). A plain GET without the
+        primer would get the 4.04, but for a resource that does exist it
+        draws block 0 at 1024 bytes, and that reply over the length ends the
+        session (measured on a dryer on 2026-12-24). So this GET asks for
+        _EXISTENCE_PROBE_ACCEPT, on a fresh token and without a primer: its
+        answer has no body either way. Only 4.04 is returned. Any other
+        answer, or none, leaves the caller to raise the original error.
+        """
+        if _block2_szx(self.negotiated_fragment_length) is None:
+            return None
+        self._check_live()
+        tok = self._next_tok()
+        ev = threading.Event()
+        container = {}
+        mid, exchange = self._register_pending_request(tok, ev, container)
+        try:
+            self._send_dgram(build_get_request(
+                TYPE_CON,
+                mid,
+                tok,
+                path_segs,
+                query,
+                accept=_EXISTENCE_PROBE_ACCEPT,
+                extra_options=extra_options,
+            ))
+            if not self._wait_live(ev, _EXISTENCE_PROBE_WAIT_S):
+                return None
+            with self._state_lock:
+                error = container.get('err')
+                message = container.get('message')
+            if error is not None or message is None or message.code != 0x84:
+                return None
+            return message.code, bytes(message.payload or b'')
+        finally:
+            self._unregister_pending_request(tok, mid, exchange)
 
     def _blockwise_get(
             self, path_segs, query=(), timeout=10.0, *, extra_options=(),
