@@ -20,6 +20,8 @@ uv run --with pytest --with cbor2 --with pyOpenSSL --python 3.12 pytest tests/ -
 
 The floor job is the one that catches a new call into a newer dependency's API.
 
+To raise a dependency floor, first read the rule in [`BEHAVIOUR.md`](BEHAVIOUR.md), "Dependencies". Then run `python tools/check_dependency_floor.py`, search GitHub for projects that depend on `smartthings-local`, and name any it affects in the pull request. Change the floor in `pyproject.toml` and the floor job's pin in `ci.yml` together: `tests/test_dependency_floor.py` fails when they differ.
+
 ## Intended behaviour: `BEHAVIOUR.md`
 
 [`BEHAVIOUR.md`](BEHAVIOUR.md) lists each behaviour that someone chose on purpose, one line each, with its reason and its date. Read it before you change behaviour, and when a test result surprises you.

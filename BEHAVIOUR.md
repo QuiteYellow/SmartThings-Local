@@ -2,6 +2,12 @@
 
 Each line is a behaviour someone chose on purpose, and why. If a result contradicts a line, either it is a bug or the line changes in the same commit as the behaviour.
 
+## Dependencies
+
+- A dependency floor rises only when a change needs it, to the lowest release that change needs, and only if every release it drops came out more than two years ago. This follows Scientific Python's SPEC 0 for core dependencies, and ties the library to no single dependent. The publish workflow warns when a floor breaks the rule (`tools/check_dependency_floor.py`). Before a raise, search for dependents, and name in the pull request any whose platform from the last two years would lose updates. (2026-12-24)
+- The library hands pyOpenSSL's context methods `cryptography` objects, never pyOpenSSL's own `X509` or `PKey`, and the suite fails on that deprecation. From pyOpenSSL 24.3 each such call warns, and a context is built on every connect, so the warning flooded the Home Assistant log (localthings#1240). (2026-12-24)
+- An in-memory client certificate that `cryptography` refuses raises `ValueError` when the context is built, with no fallback to pyOpenSSL's own object. Every measured non-DER certificate is an appliance leaf, which never passes through this loader; LocalThings parses the client CA with `cryptography` at setup; the engine's loader already refuses the same way; and a fallback would bring the warning back without a sign. (2026-12-24)
+
 ## Diagnostics
 
 - `diagnose_dtls_handshake` never enforces trust, whatever credential it gets, `FragmentingCertificateAuth` included. A diagnostic reports the appliance's own alert, and a local refusal hides it. (2026-11-13)

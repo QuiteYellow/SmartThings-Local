@@ -24,11 +24,11 @@ dependencies = [
     # Already imported directly by protocol/auth.py (cryptography.x509.oid)
     # and by protocol/_dtls_psk.py, but only ever resolved as a transitive
     # dependency of pyOpenSSL until now.
-    # The floor matches what pyOpenSSL 23.1.0 permits (it caps below 41), so
-    # the floor CI job resolves. Everything used here -- AES-CBC, HMAC,
-    # EC key generation and from_encoded_point -- long predates it.
-    "cryptography>=38.0",
-    "pyOpenSSL>=23.1",
+    # pyOpenSSL 24.3 is the first that accepts cryptography objects in the
+    # context methods (localthings#1240), and it requires cryptography 41.0.5.
+    # The rule for raising a floor is in BEHAVIOUR.md, "Dependencies".
+    "cryptography>=41.0.5",
+    "pyOpenSSL>=24.3",
 ]
 
 [project.urls]
@@ -38,6 +38,13 @@ Issues = "https://github.com/QuiteYellow/SmartThings-Local/issues"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+
+[tool.pytest.ini_options]
+# Fail on the deprecation that BEHAVIOUR.md, "Dependencies", rules out,
+# in the library and in test helpers alike (localthings#1240).
+filterwarnings = [
+    "error:Passing pyOpenSSL:DeprecationWarning",
+]
 
 [tool.hatch.version]
 source = "vcs"

@@ -807,19 +807,18 @@ class _LoopbackDtlsServer:
 
 
 def _server_context(*, cipher, cert_pem=None, key_pem=None, psk=False):
-    from OpenSSL import SSL, _util, crypto
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    from OpenSSL import SSL, _util
 
     context = SSL.Context(SSL.DTLS_METHOD)
     context.set_cipher_list(cipher)
     if cert_pem is not None:
-        # pyOpenSSL's own types: the floor binding in CI rejects a
-        # cryptography certificate here, and the library loads chains the
-        # same way.
         context.use_certificate(
-            crypto.load_certificate(crypto.FILETYPE_PEM, cert_pem.encode())
+            x509.load_pem_x509_certificate(cert_pem.encode())
         )
         context.use_privatekey(
-            crypto.load_privatekey(crypto.FILETYPE_PEM, key_pem.encode())
+            serialization.load_pem_private_key(key_pem.encode(), password=None)
         )
     if psk:
         ffi = _util.ffi

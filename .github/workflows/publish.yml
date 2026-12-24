@@ -22,6 +22,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install --upgrade build
+      # Advisory: warns and never blocks a release (BEHAVIOUR.md,
+      # "Dependencies").
+      - name: Check the dependency floors
+        continue-on-error: true
+        run: python tools/check_dependency_floor.py
       - run: python -m build
       - name: Verify the built version matches the tag
         run: |

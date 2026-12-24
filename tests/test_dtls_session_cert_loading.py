@@ -318,3 +318,24 @@ def test_certificate_auth_context_setup_matches_legacy_happy_path():
     callback = context.verify_callback
     assert callback(None, None, 0, 0, True) is True
     assert callback(None, None, 1, 0, False) is False
+
+
+def test_a_client_certificate_that_cryptography_refuses_raises():
+    """No fallback to pyOpenSSL's own object: it would warn again. The
+    fixture's non-DER leaf parses on some cryptography releases and not on
+    others, so the expected result follows the installed release."""
+    from test_certificate_profiles import _IDENTITY, _make_generated_chain
+
+    chain = _make_generated_chain(
+        _IDENTITY,
+        organizational_unit="OCF VD Device",
+        leaf_signature_algorithm_trailing_null=True,
+    )
+    auth = CertificateAuth.from_memory(chain.certificate_pem, chain.private_key_pem)
+    try:
+        chain.leaf.to_cryptography()
+    except ValueError:
+        with pytest.raises(ValueError):
+            auth.configure_context(SSL.Context(SSL.DTLS_METHOD))
+    else:
+        auth.configure_context(SSL.Context(SSL.DTLS_METHOD))

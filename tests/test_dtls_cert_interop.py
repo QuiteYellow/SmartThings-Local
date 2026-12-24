@@ -23,7 +23,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
-from OpenSSL import SSL, crypto
+from OpenSSL import SSL
 
 from smartthings_local.protocol._dtls_cert import DtlsCertClient, DtlsError
 
@@ -66,10 +66,8 @@ def _certificate(
 def _server_context(key, certificate):
     context = SSL.Context(SSL.DTLS_METHOD)
     context.set_cipher_list(_CIPHERS)
-    context.use_privatekey(
-        crypto.PKey.from_cryptography_key(key)
-    )
-    context.use_certificate(crypto.X509.from_cryptography(certificate))
+    context.use_privatekey(key)
+    context.use_certificate(certificate)
     # Ask for a client certificate without judging it: what is under test here
     # is our flight, not OpenSSL's trust decision.
     context.set_verify(SSL.VERIFY_PEER, lambda *_: True)
@@ -251,8 +249,8 @@ def test_a_server_that_asks_for_no_certificate_still_completes():
 
     context = SSL.Context(SSL.DTLS_METHOD)
     context.set_cipher_list(_CIPHERS)
-    context.use_privatekey(crypto.PKey.from_cryptography_key(server_key))
-    context.use_certificate(crypto.X509.from_cryptography(server_cert))
+    context.use_privatekey(server_key)
+    context.use_certificate(server_cert)
     server = SSL.Connection(context, None)
     server.set_accept_state()
 
