@@ -14,6 +14,8 @@ is what the session sees when the appliance cannot write it.
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 import smartthings_local.protocol.dtls_session as dtls_session
@@ -63,11 +65,15 @@ class _Appliance:
     on that token is answered. ``silent_after_primer`` is a resource that
     exists but whose primed answer is lost. Either answers a GET that asks
     for Accept 10000 with no body: 4.04 when missing, 4.06 when it exists.
+    ``check_answer`` overrides that answer: ``"none"`` sends nothing,
+    ``"empty_ack"`` sends only an empty ACK, ``"separate"`` sends an empty
+    ACK and the 4.04 as a separate CON 0.1 s later, and an int sends that
+    code with a short body.
     """
 
     def __init__(self, session, limit, body=_BODY, *, answers_primer=False,
                  observe=False, code=0x45, missing=False,
-                 silent_after_primer=False):
+                 silent_after_primer=False, check_answer=None):
         self.session = session
         self.limit = limit
         self.body = body
@@ -76,6 +82,7 @@ class _Appliance:
         self.code = code
         self.missing = missing
         self.silent_after_primer = silent_after_primer
+        self.check_answer = check_answer
         self.stored_szx = {}
         self.requests = []
         self.dropped = []
@@ -87,6 +94,21 @@ class _Appliance:
         reply_type = TYPE_ACK if mtype == TYPE_CON else TYPE_NON
         accepts = [value for number, value in options if number == ACCEPT]
         if accepts and accepts[0] == (10000).to_bytes(2, "big"):
+            answer = self.check_answer
+            if answer == "none":
+                return
+            if answer in ("empty_ack", "separate"):
+                self.session._dispatch_coap(
+                    build_coap(TYPE_ACK, 0x00, mid, b"", [], b""))
+                if answer == "separate":
+                    threading.Timer(0.1, self.session._dispatch_coap, args=(
+                        build_coap(TYPE_CON, 0x84, mid + 1, token, [], b""),
+                    )).start()
+                return
+            if isinstance(answer, int):
+                self.session._dispatch_coap(
+                    build_coap(reply_type, answer, mid, token, [], b"{}"))
+                return
             self.session._dispatch_coap(build_coap(
                 reply_type, 0x84 if self.missing else 0x86, mid, token, [], b""))
             return
@@ -207,6 +229,25 @@ def test_the_existence_check_cannot_draw_a_body(monkeypatch):
     assert [value for number, value in check if number == ACCEPT] == [
         (10000).to_bytes(2, "big")]
     assert _block2(check) is None
+
+
+@pytest.mark.parametrize("answer", ["none", "empty_ack", 0x45])
+def test_a_check_without_a_4_04_raises_the_original_error(monkeypatch, answer):
+    monkeypatch.setattr(dtls_session, "_BLOCK_ACK_TIMEOUT", 0.05)
+    monkeypatch.setattr(dtls_session, "_EXISTENCE_PROBE_WAIT_S", 0.2)
+    session, _appliance = _session(1024, missing=True, check_answer=answer)
+
+    with pytest.raises(FragmentLimitTimeoutError):
+        session.get(["hass", "state", "vs", "0"], timeout=0.5)
+
+
+def test_a_separate_4_04_after_an_empty_ack_is_returned(monkeypatch):
+    monkeypatch.setattr(dtls_session, "_BLOCK_ACK_TIMEOUT", 0.05)
+    session, _appliance = _session(1024, missing=True, check_answer="separate")
+
+    code, _payload = session.get(["hass", "state", "vs", "0"], timeout=0.5)
+
+    assert code == 0x84
 
 
 def test_a_lost_primed_answer_still_raises(monkeypatch):

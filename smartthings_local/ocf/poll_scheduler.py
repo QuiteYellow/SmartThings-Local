@@ -250,6 +250,11 @@ class PollScheduler:
             self._record_rtt((time.monotonic() - t0) * 1000.0)
             if code != 0x45 or not body:
                 self._poll_error_count += 1
+                if code == 0x84:
+                    # A missing href. Under a fragment length its read takes
+                    # the full timeout before the 4.04 (#155), so it gets the
+                    # same cooldown as a timeout.
+                    self._set_cooldown(href, cooldown)
                 if self.log: self.log.warning("poll %s -> %s", href, fmt_code(code))
                 continue
             self._last_success_ts = time.monotonic()

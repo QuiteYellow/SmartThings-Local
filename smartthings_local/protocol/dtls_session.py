@@ -212,7 +212,11 @@ _PRIMER_SETTLE_S = 0.3
 # does not serve with 4.06 when the resource exists and 4.04 when it does not,
 # both with no body, so the answer fits any fragment length. Measured on a
 # dryer on 2026-12-24: /hass/state/vs/0 4.04 in 0.1 s, /device/0 4.06 in
-# 0.4 s, and the session answered normally afterwards.
+# 0.4 s, and the session answered normally afterwards. That 4.06 is a
+# property of this appliance firmware: ocf_discovery.py notes that a stock
+# RT-OCF or iotivity-lite board serves Accept 10000. Block2 cannot make the
+# check safe there, because this firmware does not answer a request for a
+# small block 0 at all (see _send_block2_primer).
 _EXISTENCE_PROBE_ACCEPT = (10000).to_bytes(2, 'big')
 _EXISTENCE_PROBE_WAIT_S = 2.0
 
@@ -1958,9 +1962,9 @@ class DtlsCoapSession:
         token, and dropping a fresh token on block 1+ silently drops
         the request.
 
-        Requests ask with Accept 60 (``application/cbor``) and ``ACCEPT``
-        is a managed option, so ``extra_options`` cannot select another
-        dialect. The appliances measured here decline Accept 10000 with
+        Requests ask with Accept 60 (``application/cbor``), apart from the
+        check below, and ``ACCEPT`` is a managed option, so
+        ``extra_options`` cannot select another dialect. The appliances measured here decline Accept 10000 with
         4.06, so that is a deliberate closure and not a gap.
 
         Under a negotiated fragment length, a resource the appliance does
@@ -1983,7 +1987,8 @@ class DtlsCoapSession:
         that is not a positive ``int`` raises ``TypeError`` or
         ``ValueError`` before anything is sent.
 
-        ``timeout`` bounds the whole transfer, not each block. Every block
+        ``timeout`` bounds the whole transfer, not each block. The check
+        below can add up to two seconds. Every block
         waits for the session rate limit, five requests a second by
         default, so a large ``max_blocks`` needs a longer ``timeout``."""
         self._check_live()
@@ -2037,12 +2042,20 @@ class DtlsCoapSession:
                 accept=_EXISTENCE_PROBE_ACCEPT,
                 extra_options=extra_options,
             ))
-            if not self._wait_live(ev, _EXISTENCE_PROBE_WAIT_S):
-                return None
-            with self._state_lock:
-                error = container.get('err')
-                message = container.get('message')
-            if error is not None or message is None or message.code != 0x84:
+            deadline = time.monotonic() + _EXISTENCE_PROBE_WAIT_S
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not self._wait_live(ev, remaining):
+                    return None
+                with self._state_lock:
+                    error = container.get('err')
+                    message = container.get('message')
+                    if error is None and message is None:
+                        # An empty ACK: a separate response may follow.
+                        ev.clear()
+                        continue
+                break
+            if error is not None or message.code != 0x84:
                 return None
             return message.code, bytes(message.payload or b'')
         finally:
