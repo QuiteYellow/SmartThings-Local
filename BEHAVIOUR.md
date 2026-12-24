@@ -45,3 +45,8 @@ Each line is a behaviour someone chose on purpose, and why. If a result contradi
 ## Bridge demo samples
 
 - The `fridge_tp1x` setpoint write posts one `/temperatures/vs/0` item, the matched item's `x.com.samsung.da.id` and the new desired value, and refuses an item with no id. LocalThings 0.42.0 sends that request, and an RF32CB532012EM (`TP1X_REF_21K`) took setpoints from it (#148); the whole-array write the oven sample uses was never measured on a fridge. Writes stay off until one is sent through this descriptor. (2026-12-21)
+
+## Deploy and secrets
+
+- `mqtt_demo/deploy.sh` ships `mqtt_demo/.env` through `mqtt_demo/ship-env.sh`, which resolves any `pass://` reference on the deploying machine and writes the box copy as mode `600` through a temp file. The box keeps literal values, because the container must start unattended. A file with no reference is shipped as it is. (2026-12-10)
+- `mqtt_demo/config.py` refuses a `pass://` value for `MQTT_PASS` and names the `mqtt_demo/run-env.sh` command. Its own `.env` loader does not resolve references, and the broker would otherwise refuse the text as a password. (2026-12-10)

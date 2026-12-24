@@ -68,9 +68,12 @@ COPYFILE_DISABLE=1 tar cz \
     .dockerignore \
   | ssh "${SSH_HOST}" "cd ${REMOTE_DIR} && tar xz && find . -name '._*' -delete"
 
-# Ship .env separately and lock it down on the remote.
-scp mqtt_demo/.env "${SSH_HOST}:${REMOTE_DIR}/mqtt_demo/.env"
-ssh "${SSH_HOST}" "chmod 600 ${REMOTE_DIR}/mqtt_demo/.env"
+# Ship .env separately.
+# ship-env.sh resolves any pass:// references in .env, then writes the
+# server copy (mode 600) through a temp file. A .env with no reference is
+# copied as it is. Resolving a reference needs pass-cli and macOS (`open`
+# and BSD `script`).
+mqtt_demo/ship-env.sh mqtt_demo/.env "${SSH_HOST}" "${REMOTE_DIR%/}/mqtt_demo/.env"
 
 # Verify certs are present on the remote — they have to be uploaded
 # once before the first build.

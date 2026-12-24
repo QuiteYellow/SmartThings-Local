@@ -35,6 +35,17 @@ def _load_env_file(filename='.env'):
 _load_env_file('.env')
 
 
+def _no_reference(key):
+    """The variable's value, or None. A pass:// reference is refused: in the
+    container it arrives resolved (deploy.sh ships it through ship-env.sh),
+    and a local run resolves it with mqtt_demo/run-env.sh."""
+    value = os.getenv(key) or None
+    if value and 'pass://' in value:
+        raise SystemExit(f'{key} is a pass:// reference. Run: '
+                         f'mqtt_demo/run-env.sh .env python3 -m mqtt_demo')
+    return value
+
+
 def _resolve_cert(env_key, basename):
     """Cert lookup: explicit env > /config/<basename> (Docker mount) >
     ./certs/<basename> (bare-metal dev)."""
@@ -69,7 +80,7 @@ class SharedConfig:
             MQTT_BROKER=os.getenv('MQTT_BROKER'),
             MQTT_PORT=int(os.getenv('MQTT_PORT', '1883')),
             MQTT_USER=os.getenv('MQTT_USER') or None,
-            MQTT_PASS=os.getenv('MQTT_PASS') or None,
+            MQTT_PASS=_no_reference('MQTT_PASS'),
             HA_DISCOVERY_PREFIX=os.getenv('HA_DISCOVERY_PREFIX',
                                           'homeassistant'),
             HEALTH_INTERVAL_S=int(os.getenv('HEALTH_INTERVAL_S', '60')),
