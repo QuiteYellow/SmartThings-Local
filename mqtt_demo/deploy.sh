@@ -20,6 +20,10 @@
 #
 # Subsequent deploys (this script) ship source code + .env only; the
 # certs already there are preserved.
+#
+# .env goes through push-env.sh. If .env sets MQTT_DEMO_ENV_RESOLVER to a
+# command, push-env.sh pipes .env through that command first, so .env can
+# hold references that the command resolves to secrets. See push-env.sh.
 set -e
 
 # This script lives in mqtt_demo/ but the build context is the repo
@@ -56,9 +60,9 @@ ssh "${SSH_HOST}" mkdir -p "${REMOTE_DIR}" "${APPDATA_DIR}"
 # local. smartthings_local/ is the library package mqtt_demo/ imports
 # from; it needs to land as REMOTE_DIR's sibling of mqtt_demo/ so the
 # compose file's `context: ..` resolves the same way it does locally.
-# .env is left out here because the scp below ships it. In a worktree it is a
-# symlink to the primary tree, and unpacking that link over the remote .env
-# leaves a dangling link that the scp cannot write through.
+# .env is left out here because push-env.sh below ships it. In a worktree it
+# is a symlink to the primary tree, and unpacking that link over the remote
+# .env would leave a dangling link there.
 COPYFILE_DISABLE=1 tar cz \
     --exclude mqtt_demo/.env \
     smartthings_local/ \
@@ -68,9 +72,8 @@ COPYFILE_DISABLE=1 tar cz \
     .dockerignore \
   | ssh "${SSH_HOST}" "cd ${REMOTE_DIR} && tar xz && find . -name '._*' -delete"
 
-# Ship .env separately and lock it down on the remote.
-scp mqtt_demo/.env "${SSH_HOST}:${REMOTE_DIR}/mqtt_demo/.env"
-ssh "${SSH_HOST}" "chmod 600 ${REMOTE_DIR}/mqtt_demo/.env"
+# Ship .env separately, as mode 600, through the optional resolver.
+mqtt_demo/push-env.sh mqtt_demo/.env "${SSH_HOST}" "${REMOTE_DIR%/}/mqtt_demo/.env"
 
 # Verify certs are present on the remote — they have to be uploaded
 # once before the first build.
