@@ -1,8 +1,9 @@
 """Check each dependency floor against the rule in BEHAVIOUR.md, "Dependencies".
 
 For each `name>=version` in pyproject.toml's dependencies, this reads the
-package's releases from PyPI, takes the newest final release below the floor,
-and fails if that release is less than two years old. Age only grows, so a
+package's releases from PyPI, takes the most recently released final release
+below the floor, and fails if it is less than two years old. A backport can
+have a lower version number and a later date, so the date decides. Age only grows, so a
 floor that passes once keeps passing. The publish workflow runs this on every
 release tag as a warning: it never blocks a release.
 """
@@ -73,11 +74,11 @@ def check(
     dropped = [v for v in dates if _version(v) < floor_key]
     if not dropped:
         return None
-    newest = max(dropped, key=_version)
-    if dates[newest] > _years_before(today, WINDOW_YEARS):
+    latest = max(dropped, key=dates.__getitem__)
+    if dates[latest] > _years_before(today, WINDOW_YEARS):
         return (
-            f"{name}>={floor} drops {name} {newest}, released"
-            f" {dates[newest].isoformat()}, less than {WINDOW_YEARS} years ago."
+            f"{name}>={floor} drops {name} {latest}, released"
+            f" {dates[latest].isoformat()}, less than {WINDOW_YEARS} years ago."
         )
     return None
 

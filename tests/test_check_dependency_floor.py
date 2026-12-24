@@ -74,3 +74,12 @@ def test_versions_compare_as_numbers_and_ignore_trailing_zeros():
     # 5.9 is below 5.10 as numbers, though not as text, and is recent.
     assert floor_check.check("x", "5.10", dates, TODAY) is not None
     assert floor_check.check("x", "5.9.0", dates, TODAY) is None
+
+
+def test_a_recent_backport_below_the_floor_is_caught():
+    # 40.0.9 has a lower version than 41.0.0 but came out later, and the
+    # floor drops both.
+    dates = {"40.0.9": date(2026, 6, 1), "41.0.0": date(2023, 3, 1),
+             "42.0.0": date(2024, 1, 1)}
+    problem = floor_check.check("x", "42", dates, TODAY)
+    assert "x 40.0.9" in problem
