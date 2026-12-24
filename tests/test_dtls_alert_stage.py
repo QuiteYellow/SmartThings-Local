@@ -1,9 +1,10 @@
 """A fatal alert from the peer names the handshake state it arrived in.
 
 On TizenRT's `iotivity_1.2-rel` fork the alert number alone does not say
-where a handshake failed: the fork answers every mbedTLS handshake error with
-`handshake_failure`, and `decode_error` can come from the ClientHello parser
-or from the parsers of the client's later flight (mbillow/localthings#1242).
+where a handshake failed: the fork's SSL_CHECK_FAIL handshake call sites send
+`handshake_failure`, and mbedTLS sends `decode_error` from the ClientHello
+parser and from the parsers of the client's later flight
+(mbillow/localthings#1242).
 The state the engine was in when the alert arrived separates those cases.
 """
 from __future__ import annotations
@@ -17,8 +18,9 @@ from smartthings_local.protocol._dtls_psk import DtlsError, DtlsPskClient, WantR
 
 _DECODE_ERROR = bytes([2, 50])
 
-# LocalThings reads the alert out of the exception text with this pattern
-# (custom_components/localthings/config_flow.py, _ALERT_RE, at v0.43.0).
+# LocalThings' fallback pattern for alert text (config_flow.py, _ALERT_RE, at
+# v0.43.0). The text now reaches only the handshake warning in the log, but the
+# old `alert <number>` prefix should still read the same there.
 _LOCALTHINGS_ALERT_RE = re.compile(r"alert ([a-z0-9 ]+)")
 
 
