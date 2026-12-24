@@ -467,7 +467,12 @@ class _DtlsClientBase:
                 self._peer_closed = True
             return
         if level == _ALERT_FATAL:
-            self._fail(f"peer sent fatal alert {description}")
+            # The state says where the handshake was when the alert arrived,
+            # which the number alone does not: TizenRT's fork answers every
+            # mbedTLS handshake error with handshake_failure, and decode_error
+            # can come from more than one parser. The parenthesis keeps the
+            # number readable to callers that match `alert ([a-z0-9 ]+)`.
+            self._fail(f"peer sent fatal alert {description} (after {self._state})")
 
     def _handle_handshake_fragment(
         self,
