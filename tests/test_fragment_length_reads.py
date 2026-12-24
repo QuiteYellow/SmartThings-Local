@@ -14,11 +14,14 @@ is what the session sees when the appliance cannot write it.
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 import smartthings_local.protocol.dtls_session as dtls_session
 from smartthings_local.errors import FragmentLimitTimeoutError
 from smartthings_local.protocol.coap import (
+    ACCEPT,
     BLOCK2,
     OBSERVE,
     OBSERVE_REGISTER,
@@ -56,16 +59,30 @@ class _Appliance:
     request directly, as RFC 7959 §2.4 describes. ``observe`` adds an
     Observe option to the answer of a register, as the dryer sent on
     2026-12-21. ``code`` answers every request with that code and no body.
+    ``missing`` is a resource the appliance does not serve, as the dryer
+    answered /hass/state/vs/0 on 2026-12-24 (#155): a plain GET on a fresh
+    token gets 4.04, but after a primer neither the primer nor the plain GET
+    on that token is answered. ``silent_after_primer`` is a resource that
+    exists but whose primed answer is lost. Either answers a GET that asks
+    for Accept 10000 with no body: 4.04 when missing, 4.06 when it exists.
+    ``check_answer`` overrides that answer: ``"none"`` sends nothing,
+    ``"empty_ack"`` sends only an empty ACK, ``"separate"`` sends an empty
+    ACK and the 4.04 as a separate CON 0.1 s later, and an int sends that
+    code with a short body.
     """
 
     def __init__(self, session, limit, body=_BODY, *, answers_primer=False,
-                 observe=False, code=0x45):
+                 observe=False, code=0x45, missing=False,
+                 silent_after_primer=False, check_answer=None):
         self.session = session
         self.limit = limit
         self.body = body
         self.answers_primer = answers_primer
         self.observe = observe
         self.code = code
+        self.missing = missing
+        self.silent_after_primer = silent_after_primer
+        self.check_answer = check_answer
         self.stored_szx = {}
         self.requests = []
         self.dropped = []
@@ -75,6 +92,35 @@ class _Appliance:
         self.requests.append((mtype, options))
         blocks = [value for number, value in options if number == BLOCK2]
         reply_type = TYPE_ACK if mtype == TYPE_CON else TYPE_NON
+        accepts = [value for number, value in options if number == ACCEPT]
+        if accepts and accepts[0] == (10000).to_bytes(2, "big"):
+            answer = self.check_answer
+            if answer == "none":
+                return
+            if answer in ("empty_ack", "separate"):
+                self.session._dispatch_coap(
+                    build_coap(TYPE_ACK, 0x00, mid, b"", [], b""))
+                if answer == "separate":
+                    threading.Timer(0.1, self.session._dispatch_coap, args=(
+                        build_coap(TYPE_CON, 0x84, mid + 1, token, [], b""),
+                    )).start()
+                return
+            if isinstance(answer, int):
+                self.session._dispatch_coap(
+                    build_coap(reply_type, answer, mid, token, [], b"{}"))
+                return
+            self.session._dispatch_coap(build_coap(
+                reply_type, 0x84 if self.missing else 0x86, mid, token, [], b""))
+            return
+        if self.silent_after_primer and not blocks and token in self.stored_szx:
+            return
+        if self.missing:
+            if blocks or token in self.stored_szx:
+                self.stored_szx.setdefault(token, None)
+                return
+            self.session._dispatch_coap(
+                build_coap(reply_type, 0x84, mid, token, [], b""))
+            return
         if self.code != 0x45:
             self.session._dispatch_coap(
                 build_coap(reply_type, self.code, mid, token, [], b""))
@@ -158,6 +204,70 @@ def test_a_server_that_answers_the_primer_needs_no_plain_get():
     assert appliance.dropped == []
     assert all(_block2(options) is not None
                for _type, options in appliance.requests)
+
+
+def test_a_missing_resource_under_a_limit_returns_4_04(monkeypatch):
+    """#155: the primer must not turn a 4.04 into a timeout."""
+    monkeypatch.setattr(dtls_session, "_BLOCK_ACK_TIMEOUT", 0.05)
+    session, _appliance = _session(1024, missing=True)
+
+    code, payload = session.get(["hass", "state", "vs", "0"], timeout=2.0)
+
+    assert code == 0x84
+    assert not payload
+
+
+def test_the_existence_check_cannot_draw_a_body(monkeypatch):
+    """The check must ask for no body: a plain GET would draw block 0 at
+    1024 bytes for a resource that exists, and that ends the session."""
+    monkeypatch.setattr(dtls_session, "_BLOCK_ACK_TIMEOUT", 0.05)
+    session, appliance = _session(1024, missing=True)
+
+    session.get(["hass", "state", "vs", "0"], timeout=2.0)
+
+    _type, check = appliance.requests[-1]
+    assert [value for number, value in check if number == ACCEPT] == [
+        (10000).to_bytes(2, "big")]
+    assert _block2(check) is None
+
+
+@pytest.mark.parametrize("answer", ["none", "empty_ack", 0x45])
+def test_a_check_without_a_4_04_raises_the_original_error(monkeypatch, answer):
+    monkeypatch.setattr(dtls_session, "_BLOCK_ACK_TIMEOUT", 0.05)
+    monkeypatch.setattr(dtls_session, "_EXISTENCE_PROBE_WAIT_S", 0.2)
+    session, _appliance = _session(1024, missing=True, check_answer=answer)
+
+    with pytest.raises(FragmentLimitTimeoutError):
+        session.get(["hass", "state", "vs", "0"], timeout=0.5)
+
+
+def test_a_separate_4_04_after_an_empty_ack_is_returned(monkeypatch):
+    monkeypatch.setattr(dtls_session, "_BLOCK_ACK_TIMEOUT", 0.05)
+    session, _appliance = _session(1024, missing=True, check_answer="separate")
+
+    code, _payload = session.get(["hass", "state", "vs", "0"], timeout=0.5)
+
+    assert code == 0x84
+
+
+def test_a_lost_primed_answer_still_raises(monkeypatch):
+    """A resource that exists answers the check 4.06, so the read fails as
+    before rather than reporting a missing resource."""
+    monkeypatch.setattr(dtls_session, "_BLOCK_ACK_TIMEOUT", 0.05)
+    session, appliance = _session(1024, silent_after_primer=True)
+
+    with pytest.raises(FragmentLimitTimeoutError):
+        session.get(["device", "0"], timeout=0.5)
+    assert appliance.dropped == []
+
+
+def test_a_missing_resource_without_a_limit_returns_4_04():
+    session, appliance = _session(None, missing=True)
+
+    code, _payload = session.get(["hass", "state", "vs", "0"])
+
+    assert code == 0x84
+    assert all(_block2(options) is None for _type, options in appliance.requests)
 
 
 def test_without_a_limit_no_primer_is_sent():
