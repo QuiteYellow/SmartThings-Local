@@ -23,7 +23,9 @@
 #
 # .env goes through push-env.sh. If .env sets MQTT_DEMO_ENV_RESOLVER to a
 # command, push-env.sh pipes .env through that command first, so .env can
-# hold references that the command resolves to secrets. See push-env.sh.
+# hold references that the command resolves to secrets. The command runs from
+# the repo root, and on deploy only: a local run reads .env directly. See
+# push-env.sh.
 set -e
 
 # This script lives in mqtt_demo/ but the build context is the repo
@@ -51,6 +53,15 @@ APPDATA_DIR=$(get_env SMARTTHINGS_LOCAL_APPDATA_DIR)
 : "${SSH_HOST:?SSH_HOST not set in .env}"
 : "${REMOTE_DIR:?REMOTE_DIR not set in .env}"
 : "${APPDATA_DIR:?SMARTTHINGS_LOCAL_APPDATA_DIR not set in .env}"
+
+# push-env.sh refuses a relative remote path, but only after the tar below
+# has unpacked. Check here, before anything reaches the server. A path that
+# starts with ~ is refused too: the remote shell expands it, and push-env.sh
+# quotes it.
+case $REMOTE_DIR in
+    /*) ;;
+    *) echo "Error: REMOTE_DIR must be an absolute path on the server: ${REMOTE_DIR}" >&2; exit 1 ;;
+esac
 
 echo "Deploying to ${SSH_HOST}:${REMOTE_DIR}…"
 ssh "${SSH_HOST}" mkdir -p "${REMOTE_DIR}" "${APPDATA_DIR}"
