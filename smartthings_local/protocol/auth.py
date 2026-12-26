@@ -59,8 +59,9 @@ def _certificate_for_context(block: bytes):
 
     From pyOpenSSL 24.3 the context methods warn on pyOpenSSL's own `X509`
     on every call, and a context is built on every connect (localthings#1240).
-    A certificate that `cryptography` refuses raises `ValueError`, as it does
-    in `_load_client_credential`.
+    Both client loaders, `_load_pem_chain` and `_load_client_credential`, go
+    through this function, so a certificate that `cryptography` refuses
+    raises `ValueError` in both.
     """
     return crypto.load_certificate(crypto.FILETYPE_PEM, block).to_cryptography()
 
