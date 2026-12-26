@@ -102,8 +102,8 @@ def _cryptography_warns_on(cert_pem):
     return any("serial number" in str(warning.message) for warning in caught)
 
 
-# Serial 0 is what the AC14K_M chain has. cryptography 44.0.3 and older,
-# including the floor, parse it silently; 45.0.7 and later warn.
+# Serial 0 is what the AC14K_M chain has. cryptography before 45, including
+# the floor, parses it silently; 45 and later warn.
 @pytest.mark.parametrize("serial_byte", [b"\x00", b"\xff"], ids=["zero", "negative"])
 @pytest.mark.parametrize("provider", [CertificateAuth, FragmentingCertificateAuth])
 def test_reconnecting_does_not_repeat_a_certificate_warning(provider, serial_byte):
