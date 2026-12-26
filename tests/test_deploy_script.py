@@ -1,9 +1,9 @@
 """The archive mqtt_demo/deploy.sh ships must never carry mqtt_demo/.env.
 
-deploy.sh copies .env on its own with scp and then locks it to 0600. If the
-archive carries it too, a checkout whose .env is a symlink (a git worktree
-links it to the primary tree) unpacks a symlink over the remote .env, and the
-scp that follows cannot write through the dangling link. This runs the tar
+deploy.sh ships .env on its own through push-env.sh, which writes it as mode
+600. If the archive carries it too, a checkout whose .env is a symlink (a git
+worktree links it to the primary tree) unpacks a symlink over the remote .env,
+and push-env.sh then writes through a dangling link. This runs the tar
 command from deploy.sh itself against a tree shaped like that checkout.
 """
 import re

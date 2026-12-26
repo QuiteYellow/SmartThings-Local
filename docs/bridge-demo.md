@@ -113,7 +113,7 @@ scp certs/client_fullchain.pem certs/client.key "$SSH_HOST:$APPDATA_DIR/"
 ./deploy.sh
 ```
 
-Set `SSH_HOST`, `REMOTE_DIR`, `APPDATA_DIR` in `.env`. `deploy.sh` extracts those three keys via `grep` rather than `source .env`, so values containing spaces (like `APPLIANCE_1_NAME=Samsung Dryer`) don't break it.
+Set `SSH_HOST`, `REMOTE_DIR` (an absolute path) and `SMARTTHINGS_LOCAL_APPDATA_DIR` in `.env`. `deploy.sh` extracts those three keys via `grep` rather than `source .env`, so values containing spaces (like `APPLIANCE_1_NAME=Samsung Dryer`) don't break it.
 
 ### Bare metal (first test / debugging)
 
@@ -265,7 +265,8 @@ Notes specific to this firmware family:
 | `HEALTH_INTERVAL_S` | Seconds between `<prefix>/bridge/health` publishes (default 60) |
 | `PING_INTERVAL_S` | CoAP empty-CON ping cadence; three consecutive failures publish `availability=offline` (default 25). Tier polling cadences are descriptor-declared, not env-tunable. |
 | `CLOCK_SYNC_INTERVAL_H` | Hours between appliance clock writes, for descriptors that declare one (default 24; `0` disables the sync and its button) |
-| `SSH_HOST` / `REMOTE_DIR` / `APPDATA_DIR` | Used by `deploy.sh` only |
+| `SSH_HOST` / `REMOTE_DIR` / `SMARTTHINGS_LOCAL_APPDATA_DIR` | Used by `deploy.sh` only. `REMOTE_DIR` must be absolute |
+| `MQTT_DEMO_ENV_RESOLVER` | Optional, `deploy.sh` only. A command that reads `.env` on stdin and writes it with each secret resolved; the server gets its output. It runs from the repo root |
 
 ### MQTT topics — outgoing (bridge → broker)
 

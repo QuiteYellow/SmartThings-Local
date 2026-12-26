@@ -46,3 +46,8 @@ Each line is a behaviour someone chose on purpose, and why. If a result contradi
 ## Bridge demo samples
 
 - The `fridge_tp1x` setpoint write posts one `/temperatures/vs/0` item, the matched item's `x.com.samsung.da.id` and the new desired value, and refuses an item with no id. LocalThings 0.42.0 sends that request, and an RF32CB532012EM (`TP1X_REF_21K`) took setpoints from it (#148); the whole-array write the oven sample uses was never measured on a fridge. Writes stay off until one is sent through this descriptor. (2026-12-21)
+
+## Deploy
+
+- `mqtt_demo/deploy.sh` ships `mqtt_demo/.env` through `mqtt_demo/push-env.sh`, which writes the server copy as mode `600` through a temp file and, if `.env` sets `MQTT_DEMO_ENV_RESOLVER`, pipes `.env` through that command first. The hook names no password manager, so a deployer can keep references in `.env` and resolve them with any tool; the server keeps literal values, because the container must start unattended. (2026-12-24)
+- `mqtt_demo/deploy.sh` refuses a `REMOTE_DIR` that is not absolute before it contacts the server, and `push-env.sh` removes its temp file when a write or move fails. Without the first check the code archive unpacked before `push-env.sh` refused the path, and a leftover temp file is a second copy of the secrets. (2026-12-26)
