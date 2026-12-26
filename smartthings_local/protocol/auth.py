@@ -6,12 +6,12 @@ import logging
 import re
 import warnings
 from enum import Enum
+from functools import lru_cache
 from os import PathLike
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 from uuid import UUID
 
-from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.x509.oid import ExtensionOID
@@ -50,8 +50,12 @@ def _verify_peer(_connection, _certificate, _error, _depth, ok):
     return ok
 
 
+@lru_cache(maxsize=64)
 def _certificate_for_context(block: bytes):
     """Parse one PEM certificate with OpenSSL, as a `cryptography` object.
+
+    Cached, because `cryptography` warns each time it parses a certificate it
+    will later refuse, and two CAs in the AC14K_M chain have serial number 0.
 
     From pyOpenSSL 24.3 the context methods warn on pyOpenSSL's own `X509`
     on every call, and a context is built on every connect (localthings#1240).
@@ -869,11 +873,10 @@ class FragmentingCertificateAuth(CertificateAuth):
         certificates = _PEM_CERT_RE.findall(chain_pem)
         if not certificates:
             raise ValueError("no certificate found in the client chain")
+        chain = [_certificate_for_context(block) for block in certificates]
         chain_der = [
-            crypto.load_certificate(crypto.FILETYPE_PEM, block)
-            .to_cryptography()
-            .public_bytes(serialization.Encoding.DER)
-            for block in certificates
+            certificate.public_bytes(serialization.Encoding.DER)
+            for certificate in chain
         ]
         key = serialization.load_pem_private_key(key_pem, password=None)
         # The pyOpenSSL path refuses both of these locally (`check_privatekey`)
@@ -882,7 +885,7 @@ class FragmentingCertificateAuth(CertificateAuth):
         if not isinstance(key, (ec.EllipticCurvePrivateKey, rsa.RSAPrivateKey)):
             raise ValueError("the client private key must be EC or RSA")
         spki = serialization.PublicFormat.SubjectPublicKeyInfo
-        leaf_public = x509.load_der_x509_certificate(chain_der[0]).public_key()
+        leaf_public = chain[0].public_key()
         if (key.public_key().public_bytes(serialization.Encoding.DER, spki)
                 != leaf_public.public_bytes(serialization.Encoding.DER, spki)):
             raise ValueError(

@@ -1,5 +1,6 @@
 import gc
 import traceback
+import warnings
 import weakref
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
@@ -11,7 +12,10 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from OpenSSL import SSL, crypto
 
-from smartthings_local.protocol.auth import CertificateAuth
+from smartthings_local.protocol.auth import (
+    CertificateAuth,
+    FragmentingCertificateAuth,
+)
 from smartthings_local.protocol.dtls_session import DtlsCoapSession, _load_pem_chain
 
 
@@ -72,6 +76,47 @@ def test_load_pem_chain_loads_cert_and_key_in_memory():
 def test_load_pem_chain_rejects_cert_pem_with_no_certificates():
     with pytest.raises(ValueError):
         _load_pem_chain(SSL.Context(SSL.DTLS_METHOD), "not a cert", "not a key")
+
+
+def _with_root_serial(cert_pem, serial_byte):
+    """Give the root a serial number that `CertificateBuilder` refuses."""
+    leaf, root = x509.load_pem_x509_certificates(cert_pem.encode())
+    version = bytes.fromhex("a003020102")
+    der = root.public_bytes(serialization.Encoding.DER)
+    patched = der.replace(
+        version + b"\x02\x01\x01", version + b"\x02\x01" + serial_byte, 1
+    )
+    assert patched != der
+    block = crypto.dump_certificate(
+        crypto.FILETYPE_PEM,
+        crypto.load_certificate(crypto.FILETYPE_ASN1, patched),
+    )
+    return (leaf.public_bytes(serialization.Encoding.PEM) + block).decode()
+
+
+# Serial 0 is what the AC14K_M chain has. cryptography 41.0.5, the floor, warns
+# only about a negative one.
+@pytest.mark.parametrize("serial_byte", [b"\x00", b"\xff"], ids=["zero", "negative"])
+@pytest.mark.parametrize("provider", [CertificateAuth, FragmentingCertificateAuth])
+def test_reconnecting_does_not_repeat_a_certificate_warning(provider, serial_byte):
+    cert_pem, key_pem = _make_generated_pem_chain()
+    cert_pem = _with_root_serial(cert_pem, serial_byte)
+
+    def connect():
+        # LocalThings builds a new provider for every connect.
+        auth = provider.from_memory(cert_pem, key_pem)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            if provider is CertificateAuth:
+                auth.configure_context(SSL.Context(SSL.DTLS_METHOD))
+            else:
+                auth.create_dtls_connection(mtu=1200)
+        return [str(warning.message) for warning in caught]
+
+    first = connect()
+    if serial_byte == b"\xff":
+        assert any("serial number" in message for message in first)
+    assert connect() == []
 
 
 def test_session_requires_exactly_one_cert_source():
