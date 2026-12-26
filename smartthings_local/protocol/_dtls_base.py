@@ -469,7 +469,7 @@ class _DtlsClientBase:
         if level == _ALERT_FATAL:
             # The state says where the handshake was when the alert arrived,
             # which the number alone does not: TizenRT's fork sends
-            # handshake_failure from its SSL_CHECK_FAIL handshake call sites,
+            # handshake_failure from its SSL_CHECK_FAIL handshake-error call sites,
             # and mbedTLS sends decode_error from more than one parser. The
             # text reaches the "failed at the TLS layer" warning only, so the
             # suffix keeps the old `alert <number>` prefix for anyone reading
