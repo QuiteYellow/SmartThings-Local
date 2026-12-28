@@ -14,6 +14,7 @@ from smartthings_local.protocol.coap import (
     OBSERVE,
     TYPE_ACK,
     TYPE_CON,
+    TYPE_RST,
     build_coap,
     parse_coap,
 )
@@ -166,4 +167,6 @@ def test_ack_ping_and_observe_deregister_are_not_paced():
 
     session.pace.assert_not_called()
     assert len(connection.sent) == 3
-    assert parse_coap(connection.sent[-1])[:4] == (TYPE_ACK, 0, 0x1234, b"")
+    # The token is unknown to the session, so the control answer is a Reset
+    # rather than an ACK (localthings#1242); either way it is not paced.
+    assert parse_coap(connection.sent[-1])[:4] == (TYPE_RST, 0, 0x1234, b"")
