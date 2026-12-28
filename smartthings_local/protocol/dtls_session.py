@@ -44,6 +44,7 @@ from OpenSSL import SSL
 from ..errors import (
     AuthenticationError,
     BlockwiseError,
+    CertificateRejectedError,
     EndpointError,
     HandshakePeerCleanupError,
     MalformedMessageError,
@@ -97,6 +98,7 @@ from .coap import (
     build_get_request,
     classify_coap_response,
     fmt_code,
+    split_dtls,
 )
 from .dtls_handshake import (
     _HANDSHAKE_POLL_S,
@@ -611,6 +613,49 @@ def _carries_peer_client_hello(datagram):
     return False
 
 
+# The fatal alerts of RFC 5246 §7.2 that are about a certificate:
+# bad_certificate, unsupported_certificate, certificate_revoked,
+# certificate_expired, certificate_unknown, unknown_ca and access_denied.
+# decrypt_error (51) is left out, because it also covers a Finished that does
+# not verify, and so is handshake_failure (40), which names no cause.
+_CERTIFICATE_ALERTS = frozenset({42, 43, 44, 45, 46, 48, 49})
+_CONTENT_TYPE_ALERT = 21
+_ALERT_LEVEL_FATAL = 2
+_HANDSHAKE_CERTIFICATE = 11
+_EMPTY_CERTIFICATE_LIST_LEN = 3
+
+
+def _offers_certificate(record):
+    """Return whether a sent record starts a Certificate that holds one.
+
+    A client with no certificate answers a CertificateRequest with an empty
+    list, which offers the peer nothing to refuse.
+    """
+    return (
+        record[0] == _CONTENT_TYPE_HANDSHAKE
+        and record[3:5] == b'\x00\x00'
+        and record[13:14] == bytes([_HANDSHAKE_CERTIFICATE])
+        and int.from_bytes(record[14:17], 'big') > _EMPTY_CERTIFICATE_LIST_LEN
+    )
+
+
+def _carries_certificate_alert(datagram):
+    """Return whether a datagram holds a readable fatal certificate alert.
+
+    Only epoch 0 is inspected, because a later epoch is encrypted. The peer
+    judges our certificate before it sends its ChangeCipherSpec, so its
+    refusal is in the clear.
+    """
+    return any(
+        record[0] == _CONTENT_TYPE_ALERT
+        and record[3:5] == b'\x00\x00'
+        and len(record) == _DTLS_RECORD_HEADER_LEN + 2
+        and record[13] == _ALERT_LEVEL_FATAL
+        and record[14] in _CERTIFICATE_ALERTS
+        for record in split_dtls(datagram)
+    )
+
+
 class DtlsCoapSession:
     """Single sustained DTLS-CoAP session.
 
@@ -1015,11 +1060,23 @@ class DtlsCoapSession:
         )
         peer_client_hello = False
         peer_initiated = False
+        certificate_offered = False
+        certificate_refused = False
+
+        def note_sent(record):
+            nonlocal certificate_offered
+            if not certificate_offered and _offers_certificate(record):
+                certificate_offered = True
+            if cleanup_transcript is not None:
+                cleanup_transcript.record_sent(record)
 
         def note_received(datagram):
-            nonlocal peer_client_hello
+            nonlocal peer_client_hello, certificate_refused
             if not peer_client_hello and _carries_peer_client_hello(datagram):
                 peer_client_hello = True
+            # An alert that comes before our Certificate cannot be about it.
+            if certificate_offered and _carries_certificate_alert(datagram):
+                certificate_refused = True
             if cleanup_transcript is not None:
                 cleanup_transcript.record_received(datagram)
 
@@ -1035,11 +1092,7 @@ class DtlsCoapSession:
                         else None
                     ),
                     on_datagram=note_received,
-                    on_record_sent=(
-                        cleanup_transcript.record_sent
-                        if cleanup_transcript is not None
-                        else None
-                    ),
+                    on_record_sent=note_sent,
                 )
             except _HandshakeCancelled:
                 cancelled = True
@@ -1079,6 +1132,9 @@ class DtlsCoapSession:
             if peer_initiated:
                 raise PeerInitiatedHandshakeError() from ConnectionError(
                     'peer initiated a concurrent handshake')
+            if certificate_refused:
+                raise CertificateRejectedError() from ConnectionError(
+                    'peer refused the client certificate')
             raise SessionError() from ConnectionError('DTLS backend failed')
         if io_failed:
             sock.close()
