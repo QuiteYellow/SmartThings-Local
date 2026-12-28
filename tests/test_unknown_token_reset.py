@@ -83,6 +83,12 @@ def test_a_separate_response_to_a_pending_request_still_gets_an_ack():
     assert _answer(sent).mtype == TYPE_ACK
 
 
+def test_a_request_from_the_peer_on_an_unknown_token_gets_a_reset():
+    session, sent = _session()
+    session._dispatch_coap(build_coap(TYPE_CON, 0x01, 0x123A, b"\x05", [], b""))
+    assert _answer(sent).mtype == TYPE_RST
+
+
 def test_a_retired_relation_gets_a_reset():
     session, sent = _session()
     session._observe_tokens[b"\x07"] = "/st/dryercourse/vs/0"

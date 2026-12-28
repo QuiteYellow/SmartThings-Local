@@ -161,12 +161,18 @@ def test_ack_ping_and_observe_deregister_are_not_paced():
 
     session.ping()
     session._send_observe_dereg(b"\x40", ["mode", "vs", "0"])
+    # A live relation's token, so the CON gets an ACK. A token the session
+    # does not hold gets a Reset instead (localthings#1242); it is not
+    # paced either.
+    session._observe_tokens[b"observed"] = "/mode/vs/0"
     session._dispatch_coap(
-        build_coap(TYPE_CON, 0x45, 0x1234, b"unknown", [], b"state")
+        build_coap(TYPE_CON, 0x45, 0x1234, b"observed", [], b"state")
+    )
+    session._dispatch_coap(
+        build_coap(TYPE_CON, 0x45, 0x1235, b"unknown", [], b"state")
     )
 
     session.pace.assert_not_called()
-    assert len(connection.sent) == 3
-    # The token is unknown to the session, so the control answer is a Reset
-    # rather than an ACK (localthings#1242); either way it is not paced.
-    assert parse_coap(connection.sent[-1])[:4] == (TYPE_RST, 0, 0x1234, b"")
+    assert len(connection.sent) == 4
+    assert parse_coap(connection.sent[-2])[:4] == (TYPE_ACK, 0, 0x1234, b"")
+    assert parse_coap(connection.sent[-1])[:4] == (TYPE_RST, 0, 0x1235, b"")

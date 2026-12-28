@@ -1620,16 +1620,20 @@ class DtlsCoapSession:
                         kind, fmt_code(code), mid, tok.hex() or '-',
                         len(ropts), len(payload))
 
-        # A CON or NON response or notification on a token this session
-        # does not hold is rejected with a Reset, not acknowledged. To the appliance
-        # firmware an ACK on a notification means "still interested", so an
-        # Observe relation left by an earlier session would live on and keep
-        # the appliance dialling this port; a Reset makes it delete the
-        # relation (localthings#1242). RFC 7641 §3.5: a client that does not
-        # recognise the token of a confirmable notification "MUST NOT
+        # A CON or NON message with a non-zero code (a request, response or
+        # notification) on a token this session does not hold is rejected
+        # with a Reset, not acknowledged. To the appliance firmware an ACK on
+        # a notification means "still interested", so an Observe relation
+        # left by an earlier session would live on and keep the appliance
+        # dialling this port; a Reset on a CON notification makes it delete
+        # the relation (localthings#1242). RFC 7641 §3.5: a client that does
+        # not recognise the token of a confirmable notification "MUST NOT
         # acknowledge the message and SHOULD reject it with a Reset". For a
-        # non-confirmable one the Reset is optional; it is sent here too, so
-        # the relation ends sooner. The message is dropped as before.
+        # NON the RFC makes the Reset optional, and it is sent for
+        # conformance only: the appliance firmware recovers a Reset's token
+        # only for a message it would retransmit, so a Reset on a NON
+        # usually ends nothing there. The relation ends at the next CON
+        # notification. The message is dropped as before.
         if (classification.kind == RESPONSE_MESSAGE
                 and mt in (TYPE_CON, TYPE_NON)):
             with self._state_lock:
