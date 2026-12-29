@@ -580,7 +580,24 @@ class ConnectCancellation:
 # read.
 _CONTENT_TYPE_HANDSHAKE = 22
 _HANDSHAKE_CLIENT_HELLO = 1
+# The TLS alert description decode_error (RFC 5246 7.2.2).
+_ALERT_DECODE_ERROR = 50
 _DTLS_RECORD_HEADER_LEN = 13
+
+
+def _alert_signals_peer_handshake(conn):
+    """Return whether the engine's failure is the collision seen by alert.
+
+    The appliance firmware keys its DTLS peers on address and port, with no
+    role. When it has opened its own handshake toward our port, our first
+    ClientHello lands in its client-role context, whose ServerHello parser
+    answers with decode_error. Its own ClientHello may have arrived while no
+    socket of ours was open, so `_carries_peer_client_hello` never sees it,
+    and alert 50 straight after our first ClientHello is the only sign left.
+    Only the pure-Python engines record the alert's state; OpenSSL does not.
+    """
+    alert = getattr(conn, 'peer_fatal_alert', None)
+    return alert == (_ALERT_DECODE_ERROR, 'sent_hello')
 
 
 def _carries_peer_client_hello(datagram):
@@ -1045,7 +1062,7 @@ class DtlsCoapSession:
                 cancelled = True
             except SSL.Error as e:
                 backend_failed = True
-                if peer_client_hello:
+                if peer_client_hello or _alert_signals_peer_handshake(conn):
                     # Expected peer behaviour, not a fault: the server was
                     # mid-handshake toward this endpoint. Reported at info so
                     # a retry does not read as an error in the caller's log.
