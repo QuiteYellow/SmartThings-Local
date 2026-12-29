@@ -566,23 +566,51 @@ class _ClosedSock(_FakeSock):
         raise OSError(errno.EBADF, "bad file descriptor")
 
 
-def test_a_reader_started_after_close_exits_quietly(caplog):
-    """close() can shut the socket before the new thread sets its timeout."""
+class _HeldThread:
+    """A thread whose target runs only when the test says, so close() can
+    finish before the reader's first line."""
+
+    started = []
+
+    def __init__(self, target, args=(), daemon=None, name=None):
+        self.target, self.args = target, args
+        _HeldThread.started.append(self)
+
+    def start(self):
+        return None
+
+    def run_now(self):
+        self.target(*self.args)
+
+
+def test_a_reader_that_first_runs_after_close_exits_quietly(caplog, monkeypatch):
+    """close() can finish, socket shut and self.sock cleared, before the
+    new reader thread runs its first line."""
+    _HeldThread.started.clear()
+    monkeypatch.setattr(dtls_session.threading, "Thread", _HeldThread)
     sess = _make_session()
-    sess._stop.set()
-    sess.sock = _ClosedSock()
+    sock = _FakeSock()
+    sock.settimeout = lambda _v: (_ for _ in ()).throw(
+        OSError(errno.EBADF, "bad file descriptor"))
+    sess.sock = sock
+    sess.start_reader()
+    sess.close()
+    assert sess.sock is None
     with caplog.at_level(logging.DEBUG, logger=_LOGGER_NAME):
-        sess._reader_running.set()
-        sess._reader_loop()             # must not raise
+        _HeldThread.started[-1].run_now()       # must not raise
     assert not sess._reader_running.is_set()
     assert not any(r.levelno >= logging.WARNING for r in caplog.records)
 
 
-def test_a_socket_closed_underneath_the_reader_warns_and_cleans_up(caplog):
+def test_a_socket_closed_before_the_reader_started_warns_and_fails_requests(caplog):
     sess = _make_session()
-    sess.sock = _ClosedSock()
+    event, container = threading.Event(), {}
+    sess._register_pending_request(b"get", event, container)
     with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
         sess._reader_running.set()
-        sess._reader_loop()
+        sess._reader_loop(_ClosedSock(), sess.conn)
     assert not sess._reader_running.is_set()
-    assert any("reader exiting" in r.getMessage() for r in caplog.records)
+    assert any("before the reader started" in r.getMessage()
+               for r in caplog.records)
+    assert event.is_set()
+    assert isinstance(container.get("err"), SessionClosedError)
