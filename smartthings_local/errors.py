@@ -6,6 +6,7 @@ __all__ = [
     'BlockwiseError',
     'EndpointError',
     'HandshakePeerCleanupError',
+    'HandshakeRefusedError',
     'MalformedMessageError',
     'ObserveError',
     'PeerInitiatedHandshakeError',
@@ -93,6 +94,21 @@ class PeerInitiatedHandshakeError(SessionError):
 
     code = 'peer_initiated_handshake'
     message = 'peer initiated a concurrent handshake'
+
+
+class HandshakeRefusedError(SessionError):
+    """The peer answered our cookie ClientHello with a fatal handshake_failure.
+
+    The peer sent a HelloVerifyRequest, so it is on the network and its DTLS
+    server is running, and then refused the handshake that carried its
+    cookie. On the appliance firmware a unit that has stopped accepting
+    sessions answers every attempt this way until it restarts. One refusal
+    can be transient; a run of them is a reason for the caller to back off.
+    The library does not decide that policy.
+    """
+
+    code = 'handshake_refused'
+    message = 'peer refused the handshake after the cookie exchange'
 
 
 class HandshakePeerCleanupError(SessionTimeoutError):

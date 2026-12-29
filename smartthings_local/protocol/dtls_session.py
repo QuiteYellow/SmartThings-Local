@@ -46,6 +46,7 @@ from ..errors import (
     BlockwiseError,
     EndpointError,
     HandshakePeerCleanupError,
+    HandshakeRefusedError,
     MalformedMessageError,
     PeerInitiatedHandshakeError,
     SessionClosedError,
@@ -584,6 +585,11 @@ _HANDSHAKE_CLIENT_HELLO = 1
 # The TLS alert description decode_error (RFC 5246 7.2.2).
 _ALERT_DECODE_ERROR = 50
 _DTLS_RECORD_HEADER_LEN = 13
+_CONTENT_TYPE_ALERT = 21
+_HANDSHAKE_HELLO_VERIFY_REQUEST = 3
+_ALERT_LEVEL_FATAL = 2
+# The TLS alert description handshake_failure (RFC 5246 7.2.2).
+_ALERT_HANDSHAKE_FAILURE = 40
 
 
 def _alert_signals_peer_handshake(conn):
@@ -605,6 +611,45 @@ def _alert_signals_peer_handshake(conn):
     """
     alert = getattr(conn, 'peer_fatal_alert', None)
     return alert == (_ALERT_DECODE_ERROR, 'sent_hello')
+
+
+def _epoch0_records(datagram):
+    """Yield (content type, fragment) for each epoch-0 record in a datagram.
+
+    Stops at the first truncated record. A later epoch is encrypted, so it is
+    skipped.
+    """
+    offset = 0
+    while offset + _DTLS_RECORD_HEADER_LEN <= len(datagram):
+        length = int.from_bytes(datagram[offset + 11:offset + 13], 'big')
+        end = offset + _DTLS_RECORD_HEADER_LEN + length
+        if end > len(datagram):
+            return
+        if datagram[offset + 3:offset + 5] == b'\x00\x00':
+            yield datagram[offset], datagram[offset + _DTLS_RECORD_HEADER_LEN:end]
+        offset = end
+
+
+def _carries_hello_verify_request(datagram):
+    """Return whether a datagram holds an unencrypted HelloVerifyRequest."""
+    return any(
+        ctype == _CONTENT_TYPE_HANDSHAKE
+        and fragment[:1] == bytes([_HANDSHAKE_HELLO_VERIFY_REQUEST])
+        for ctype, fragment in _epoch0_records(datagram))
+
+
+def _carries_handshake_failure(datagram):
+    """Return whether a datagram holds an unencrypted fatal handshake_failure.
+
+    The appliance firmware refuses a cookie ClientHello this way (the adapter's
+    SSL_CHECK_FAIL sends HANDSHAKE_FAILURE, ca_adapter_net_ssl.c:2234 in the
+    fork named above). It is read from the record, not from the backend's
+    error, so the pyOpenSSL path and the pure-Python engines classify it alike.
+    """
+    return any(
+        ctype == _CONTENT_TYPE_ALERT
+        and fragment[:2] == bytes([_ALERT_LEVEL_FATAL, _ALERT_HANDSHAKE_FAILURE])
+        for ctype, fragment in _epoch0_records(datagram))
 
 
 def _carries_peer_client_hello(datagram):
@@ -1039,11 +1084,17 @@ class DtlsCoapSession:
         )
         peer_client_hello = False
         peer_initiated = False
+        cookie_seen = False
+        refused_after_cookie = False
 
         def note_received(datagram):
-            nonlocal peer_client_hello
+            nonlocal peer_client_hello, cookie_seen, refused_after_cookie
             if not peer_client_hello and _carries_peer_client_hello(datagram):
                 peer_client_hello = True
+            if cookie_seen and _carries_handshake_failure(datagram):
+                refused_after_cookie = True
+            if not cookie_seen and _carries_hello_verify_request(datagram):
+                cookie_seen = True
             if cleanup_transcript is not None:
                 cleanup_transcript.record_received(datagram)
 
@@ -1103,6 +1154,9 @@ class DtlsCoapSession:
             if peer_initiated:
                 raise PeerInitiatedHandshakeError() from ConnectionError(
                     'peer initiated a concurrent handshake')
+            if refused_after_cookie:
+                raise HandshakeRefusedError() from ConnectionError(
+                    'peer refused the handshake after the cookie exchange')
             raise SessionError() from ConnectionError('DTLS backend failed')
         if io_failed:
             sock.close()
