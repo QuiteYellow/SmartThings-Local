@@ -94,6 +94,7 @@ from .coap import (
     block_fields,
     block_value,
     build_coap,
+    build_empty_reset,
     build_get_request,
     classify_coap_response,
     fmt_code,
@@ -1618,6 +1619,33 @@ class DtlsCoapSession:
             logger.info("rx %s code=%s mid=%04x tok=%s opts=%d pl=%d",
                         kind, fmt_code(code), mid, tok.hex() or '-',
                         len(ropts), len(payload))
+
+        # A CON or NON message with a non-zero code (a request, response or
+        # notification) on a token this session does not hold is rejected
+        # with a Reset, not acknowledged. To the appliance firmware an ACK on
+        # a notification means "still interested", so an Observe relation
+        # left by an earlier session would live on and keep the appliance
+        # dialling this port; a Reset on a CON notification makes it delete
+        # the relation (localthings#1242). RFC 7641 §3.5: a client that does
+        # not recognise the token of a confirmable notification "MUST NOT
+        # acknowledge the message and SHOULD reject it with a Reset". For a
+        # NON the RFC makes the Reset optional, and it is sent for
+        # conformance only: the appliance firmware recovers a Reset's token
+        # only for a message it would retransmit, so a Reset on a NON
+        # usually ends nothing there. The relation ends at the next CON
+        # notification. The message is dropped as before.
+        if (classification.kind == RESPONSE_MESSAGE
+                and mt in (TYPE_CON, TYPE_NON)):
+            with self._state_lock:
+                known = tok in self._pending or tok in self._observe_tokens
+            if not known:
+                try:
+                    self._send_dgram(build_empty_reset(mid))
+                except Exception as e:
+                    logger.warning("RST send: %s", e)
+                logger.debug("rejected %s on unknown token with RST",
+                             fmt_code(code))
+                return
 
         # ACK back any CON from the device to suppress retransmits.
         # RFC 7252 §4.2 — ACK is a bare frame (token len 0, code 0).
