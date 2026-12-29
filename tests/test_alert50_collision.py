@@ -16,7 +16,10 @@ import pytest
 
 from smartthings_local.errors import PeerInitiatedHandshakeError, SessionError
 from smartthings_local.protocol import dtls_session
+from cryptography.hazmat.primitives.asymmetric import ec
+
 from smartthings_local.protocol._dtls_base import DtlsError, WantRead
+from smartthings_local.protocol._dtls_cert import DtlsCertClient
 from smartthings_local.protocol._dtls_psk import DtlsPskClient
 from smartthings_local.protocol.auth import PskAuth
 
@@ -32,8 +35,16 @@ def _alert_record(level: int, description: int) -> bytes:
     )
 
 
-def _engine(state: str | None = None) -> DtlsPskClient:
-    client = DtlsPskClient(_IDENTITY, _KEY)
+# Both engines share the alert handling in _dtls_base; each is driven here so
+# an override in either one is caught.
+_ENGINES = {
+    "psk": lambda: DtlsPskClient(_IDENTITY, _KEY),
+    "cert": lambda: DtlsCertClient([b"\x30"], ec.generate_private_key(ec.SECP256R1())),
+}
+
+
+def _engine(kind: str = "psk", state: str | None = None):
+    client = _ENGINES[kind]()
     with pytest.raises(WantRead):
         client.do_handshake()
     if state is not None:
@@ -59,8 +70,9 @@ def _connect(monkeypatch, driver):
     session.connect(timeout=1.0)
 
 
-def test_the_engine_records_the_first_fatal_alert_and_its_state():
-    client = _engine()
+@pytest.mark.parametrize("kind", sorted(_ENGINES))
+def test_the_engine_records_the_first_fatal_alert_and_its_state(kind):
+    client = _engine(kind)
     assert client.peer_fatal_alert is None
     client.bio_write(_alert_record(2, 50))
     with pytest.raises(DtlsError):
@@ -68,8 +80,9 @@ def test_the_engine_records_the_first_fatal_alert_and_its_state():
     assert client.peer_fatal_alert == (50, "sent_hello")
 
 
-def test_a_warning_alert_is_not_recorded():
-    client = _engine()
+@pytest.mark.parametrize("kind", sorted(_ENGINES))
+def test_a_warning_alert_is_not_recorded(kind):
+    client = _engine(kind)
     client.bio_write(_alert_record(1, 50))
     with pytest.raises(WantRead):
         client.do_handshake()

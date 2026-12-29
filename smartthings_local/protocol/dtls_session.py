@@ -567,11 +567,11 @@ class ConnectCancellation:
 # (CAencryptSsl -> InitiateTlsHandshake, ca_adapter_net_ssl.c:2010,2040), and
 # because its peer table is keyed on address and port with no role (GetSslPeer,
 # :1074), our own ClientHello is then stepped into that client-role context and
-# rejected. Its failure path skips the alert for
-# MBEDTLS_ERR_SSL_BAD_HS_CLIENT_HELLO and removes the peer (SSL_CHECK_FAIL,
-# :215,247 calling RemovePeerFromList), so the server goes silent and the next
-# handshake wins. Detect the collision so the caller can retry at once instead
-# of reading it as a session fault.
+# rejected. Its ServerHello parser sends a fatal decode_error (mbedTLS
+# ssl_cli.c:1759-1765), and the adapter's failure path adds handshake_failure
+# and removes the peer (SSL_CHECK_FAIL at :2234, :215-247 calling
+# RemovePeerFromList), so the next handshake wins. Detect the collision so the
+# caller can retry at once instead of reading it as a session fault.
 #
 # Line numbers are TizenRT's iotivity_1.2-rel fork at e590f30ab, which is what
 # the appliances tested here run. Upstream IoTivity classic numbers differ by
@@ -591,9 +591,15 @@ def _alert_signals_peer_handshake(conn):
     The appliance firmware keys its DTLS peers on address and port, with no
     role. When it has opened its own handshake toward our port, our first
     ClientHello lands in its client-role context, whose ServerHello parser
-    answers with decode_error. Its own ClientHello may have arrived while no
-    socket of ours was open, so `_carries_peer_client_hello` never sees it,
-    and alert 50 straight after our first ClientHello is the only sign left.
+    answers with decode_error (mbedTLS ssl_cli.c:1759-1765 in the fork named
+    above). Its own ClientHello may have arrived while no socket of ours was
+    open, so `_carries_peer_client_hello` never sees it, and alert 50 straight
+    after our first ClientHello is the only sign left.
+
+    A server-side refusal of a malformed first ClientHello also sends
+    decode_error in this state (ssl_srv.c:1715-1722), so it is treated the
+    same: one retry, and the log still names the alert. Only the collision
+    adds handshake_failure, but the engines stop at the first fatal alert.
     Only the pure-Python engines record the alert's state; OpenSSL does not.
     """
     alert = getattr(conn, 'peer_fatal_alert', None)
