@@ -1169,7 +1169,10 @@ class DtlsCoapSession:
                 raise RuntimeError("connect() before start_reader()")
             self._check_live()
             self._reader_running.set()
+            # Hand the thread the socket and connection read under the lock:
+            # close() clears self.sock, and the thread may first run after it.
             t = threading.Thread(target=self._reader_loop,
+                                 args=(self.sock, self.conn),
                                  daemon=True, name='dtls-reader')
             t.start()
             self._reader_thread = t
@@ -1532,13 +1535,22 @@ class DtlsCoapSession:
             if send_failed:
                 raise EndpointError() from OSError('UDP send failed')
 
-    def _reader_loop(self):
+    def _reader_loop(self, sock=None, conn=None):
         """Pump UDP socket → DTLS BIO → CoAP parser. Demuxes to pending
         / observe handlers. Exits on socket error or stop event."""
-        sock = self.sock
-        conn = self.conn
-        sock.settimeout(self.READER_RECV_TIMEOUT_S)
+        if sock is None:
+            sock, conn = self.sock, self.conn
         try:
+            if sock is None:
+                return          # close() finished before the reader ran
+            try:
+                sock.settimeout(self.READER_RECV_TIMEOUT_S)
+            except (OSError, ValueError) as e:
+                # close() can shut the socket before this thread first runs.
+                if not self._stop.is_set():
+                    logger.warning("reader exiting: socket closed before "
+                                   "the reader started (%s)", e)
+                return
             while not self._stop.is_set():
                 try:
                     d = sock.recv(65535)
