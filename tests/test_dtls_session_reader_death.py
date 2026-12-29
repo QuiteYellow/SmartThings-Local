@@ -557,3 +557,32 @@ def test_request_rechecks_reader_after_pending_registration(method):
     assert checks == 2
     assert sent == []
     assert sess._pending == {}
+
+
+class _ClosedSock(_FakeSock):
+    """A socket that close() shut before the reader thread first ran."""
+
+    def settimeout(self, value):
+        raise OSError(errno.EBADF, "bad file descriptor")
+
+
+def test_a_reader_started_after_close_exits_quietly(caplog):
+    """close() can shut the socket before the new thread sets its timeout."""
+    sess = _make_session()
+    sess._stop.set()
+    sess.sock = _ClosedSock()
+    with caplog.at_level(logging.DEBUG, logger=_LOGGER_NAME):
+        sess._reader_running.set()
+        sess._reader_loop()             # must not raise
+    assert not sess._reader_running.is_set()
+    assert not any(r.levelno >= logging.WARNING for r in caplog.records)
+
+
+def test_a_socket_closed_underneath_the_reader_warns_and_cleans_up(caplog):
+    sess = _make_session()
+    sess.sock = _ClosedSock()
+    with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
+        sess._reader_running.set()
+        sess._reader_loop()
+    assert not sess._reader_running.is_set()
+    assert any("reader exiting" in r.getMessage() for r in caplog.records)

@@ -1513,8 +1513,15 @@ class DtlsCoapSession:
         / observe handlers. Exits on socket error or stop event."""
         sock = self.sock
         conn = self.conn
-        sock.settimeout(self.READER_RECV_TIMEOUT_S)
         try:
+            try:
+                sock.settimeout(self.READER_RECV_TIMEOUT_S)
+            except (OSError, ValueError) as e:
+                # close() can shut the socket before this thread first runs.
+                if not self._stop.is_set():
+                    logger.warning("reader exiting: socket closed before "
+                                   "the reader started (%s)", e)
+                return
             while not self._stop.is_set():
                 try:
                     d = sock.recv(65535)
