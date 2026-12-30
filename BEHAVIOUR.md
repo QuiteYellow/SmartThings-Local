@@ -16,6 +16,7 @@ Each line is a behaviour someone chose on purpose, and why. If a result contradi
 ## Certificate minting (`setup_cert.py`)
 
 - Both mint paths write `client.key`, `client.pem`, `client_fullchain.pem`, `client.csr` and `ext.cnf` to a staging directory, and replace the files in `OUT_DIR` only after signing succeeds. On `--fallback`, the serial file `client.srl` is not staged, so a failed run can still advance it; the self-signed path uses no serial file. A failed run otherwise left a new key beside the previous fullchain, a pair that fails as `KEY_VALUES_MISMATCH` wherever it is loaded (#147). (2026-12-17)
+- When the `--fallback` SHA-1 signing step fails, it is retried once with an `OPENSSL_CONF` that allows SHA-1 signatures, on OpenSSL 3 and later only. Fedora's default crypto policy blocks SHA-1 signing, and the override lifts it on OpenSSL 4.0.4 (measured 2026-12-30). LibreSSL can exit successfully without running the command when it gets that configuration. (2026-12-30)
 
 ## Certificate contexts
 

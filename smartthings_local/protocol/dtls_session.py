@@ -99,6 +99,7 @@ from .coap import (
     classify_coap_response,
     fmt_code,
 )
+from ._dtls_base import _ALERT_DECODE_ERROR
 from .dtls_handshake import (
     _HANDSHAKE_POLL_S,
     _HvrPeerCleanupTranscript,
@@ -581,8 +582,6 @@ class ConnectCancellation:
 # read.
 _CONTENT_TYPE_HANDSHAKE = 22
 _HANDSHAKE_CLIENT_HELLO = 1
-# The TLS alert description decode_error (RFC 5246 7.2.2).
-_ALERT_DECODE_ERROR = 50
 _DTLS_RECORD_HEADER_LEN = 13
 
 
@@ -599,8 +598,10 @@ def _alert_signals_peer_handshake(conn):
 
     A server-side refusal of a malformed first ClientHello also sends
     decode_error in this state (ssl_srv.c:1715-1722), so it is treated the
-    same: one retry, and the log still names the alert. Only the collision
-    adds handshake_failure, but the engines stop at the first fatal alert.
+    same: the session raises `PeerInitiatedHandshakeError`, whose caller
+    owns the retry policy, and the log still names the alert. Only the
+    collision adds handshake_failure, but the engines stop at the first
+    fatal alert.
     Only the pure-Python engines record the alert's state; OpenSSL does not.
     """
     alert = getattr(conn, 'peer_fatal_alert', None)

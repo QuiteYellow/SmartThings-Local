@@ -164,7 +164,7 @@ def verify_cert_key_pair(cert_path, key_path):
 
 # OpenSSL config that force-enables SHA-1 signatures, for the --fallback
 # path only. That path signs the leaf with SHA-1 to match the pre-2026
-# AC14K_M recipe; Fedora/RHEL (and some hardened OpenSSL 3.x builds) reject
+# AC14K_M recipe; Fedora/RHEL (and some hardened builds of OpenSSL 3 and later) reject
 # SHA-1 signing under the default crypto policy, so re-enable it just for
 # that signing step via a scoped OPENSSL_CONF. The default self-signed path
 # uses SHA-256 and needs none of this.
@@ -197,8 +197,10 @@ def run_allow_sha1(cmd):
     """Run an openssl command with SHA-1 signatures force-enabled, for
     distros whose crypto policy otherwise blocks SHA-1 signing."""
     version = run(['openssl', 'version']).stdout.strip()
-    if not version.startswith('OpenSSL 3.'):
-        # The provider configuration below is specific to OpenSSL 3.
+    match = re.match(r'OpenSSL (\d+)\.', version)
+    if not match or int(match.group(1)) < 3:
+        # The provider configuration below is for OpenSSL 3 and later;
+        # OpenSSL 4 keeps it, and Fedora's OpenSSL 4 blocks SHA-1 signing.
         # LibreSSL can exit successfully without running the requested
         # command when it is given that configuration, leaving no output
         # certificate behind. Older OpenSSL releases do not need the
