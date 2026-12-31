@@ -1,7 +1,8 @@
 """A handshake_failure after the cookie exchange is named, not a bare SessionError.
 
-Units reported on mbillow/localthings#1242 answered every attempt with
-`alert 40 (after sent_cookie_hello)` until they were power-cycled. A caller
+In a log on mbillow/localthings#1242, a dryer answered every attempt with
+`alert 40 (after sent_cookie_hello)`, and an air conditioner nearly every
+one. A caller
 that wants to back off has to tell that refusal apart from a collision and a
 timeout without matching log text, so it gets its own error type. It is read
 from the received records, so the pyOpenSSL path and the pure-Python engines
@@ -119,8 +120,8 @@ SERVER_HELLO = _record(22, 0, 2, _handshake(2, msg_seq=1))
 
 def test_a_refusal_after_the_server_hello_is_unchanged(monkeypatch):
     # After a ServerHello the alert can answer a fault in our own client
-    # flight: TizenRT's fork sends handshake_failure for any failed handshake
-    # step, and mbedTLS sends no alert of its own for a rejected
+    # flight: TizenRT's fork sends handshake_failure for most failed handshake
+    # steps, and mbedTLS sends no alert of its own for a rejected
     # CertificateVerify or for most ClientKeyExchange failures (an unknown
     # PSK identity gets unknown_psk_identity first, then the fork's
     # handshake_failure). That is not the stuck-unit signature, which on

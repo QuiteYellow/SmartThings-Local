@@ -207,7 +207,7 @@ class _AbandonTranscript:
     The alert is built only when:
 
     - the peer has answered with a readable epoch-0 handshake record, so it
-      holds state for us;
+      may hold state for us;
     - every record we sent was at epoch 0, and none was a ChangeCipherSpec or
       an alert, so the peer cannot have completed the handshake (that needs
       our Finished, which follows our ChangeCipherSpec);

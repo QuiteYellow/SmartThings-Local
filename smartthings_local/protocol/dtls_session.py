@@ -665,9 +665,10 @@ def _carries_server_hello(datagram):
 def _carries_handshake_failure(datagram):
     """Return whether a datagram holds an unencrypted fatal handshake_failure.
 
-    The appliance firmware sends this alert for any handshake step that
-    fails: the adapter's SSL_CHECK_FAIL passes HANDSHAKE_FAILURE at
-    ca_adapter_net_ssl.c:2234 in the fork named above. So the caller counts
+    The appliance firmware's adapter sends this alert for most handshake
+    errors that it reports itself: SSL_CHECK_FAIL, which skips a list of
+    return codes, passes HANDSHAKE_FAILURE at ca_adapter_net_ssl.c:2234 in
+    the fork named above. So the caller counts
     it as a refusal only before a ServerHello arrives. After that, the alert
     can answer a fault in our own client flight. It is read from the record,
     not from the backend's error, so the pyOpenSSL path and the pure-Python
@@ -1022,7 +1023,7 @@ class DtlsCoapSession:
         A handshake given up by cancellation or deadline, after the peer
         answered and before our ChangeCipherSpec, ends with one epoch-0 fatal
         ``handshake_failure``, so the peer drops the half-open handshake it
-        holds for this client. The decision reads only the records on the
+        may hold for this client. The decision reads only the records on the
         wire, so it is the same for every provider. The alert is advisory:
         it is sent without blocking, and the exception raised is unchanged.
 
@@ -1119,7 +1120,7 @@ class DtlsCoapSession:
             _HvrPeerCleanupTranscript() if cleanup_hvr_peer else None
         )
         # Whatever the provider, a handshake given up after the peer answered
-        # ends with one alert, so the peer drops its half-open state (#170).
+        # ends with one alert, so the peer drops any half-open state (#170).
         abandon_transcript = _AbandonTranscript()
         peer_client_hello = False
         peer_initiated = False
@@ -2134,8 +2135,9 @@ class DtlsCoapSession:
 
         Requests ask with Accept 60 (``application/cbor``), apart from the
         check below, and ``ACCEPT`` is a managed option, so
-        ``extra_options`` cannot select another dialect. The appliances measured here decline Accept 10000 with
-        4.06, so that is a deliberate closure and not a gap.
+        ``extra_options`` cannot select another dialect. The appliances
+        measured here decline Accept 10000 with 4.06, so that is a deliberate
+        closure and not a gap.
 
         Under a negotiated fragment length, a resource the appliance does
         not serve draws no answer to the primed read. Before that read
@@ -2158,7 +2160,7 @@ class DtlsCoapSession:
         ``ValueError`` before anything is sent.
 
         ``timeout`` bounds the whole transfer, not each block. The check
-        below can add up to two seconds. Every block
+        above can add up to two seconds. Every block
         waits for the session rate limit, five requests a second by
         default, so a large ``max_blocks`` needs a longer ``timeout``."""
         self._check_live()

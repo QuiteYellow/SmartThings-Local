@@ -36,8 +36,8 @@ from smartthings_local.ocf.poll_scheduler import PollTier
 
 # --- Writes ------------------------------------------------------------
 # The resource map above is a measurement; the writes below are not. The
-# setpoint write follows the oven's pattern and the toggles are single
-# field writes, but none has been sent to this fridge through this
+# setpoint write posts one item, as LocalThings does, and the toggles are
+# single-field writes, but none has been sent to a fridge through this
 # descriptor. Until one has, the descriptor publishes the setpoints and
 # toggles as plain sensors, registers no command handlers, and retires
 # any switch/number a writable build left retained on the broker. Flip

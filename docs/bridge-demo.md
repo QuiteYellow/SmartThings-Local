@@ -100,14 +100,16 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
-Container name `smartthings-local`. Outbound-only; no ports exposed. Needs egress to each appliance's IP/port (UDP) and to your MQTT broker. The certs in `./certs/` (or whatever `APPDATA_DIR` points to via the volume mount) are read-only mounted at `/config`.
+Container name `smartthings-local`. Outbound-only; no ports exposed. Needs egress to each appliance's IP/port (UDP) and to your MQTT broker. The certs in `./certs/` (or whatever `SMARTTHINGS_LOCAL_APPDATA_DIR` points to via the volume mount) are read-only mounted at `/config`.
 
 ### Deploying to a remote Linux host (Unraid, etc.)
 
 ```sh
-# Once: upload the cert + key onto the remote.
-ssh "$SSH_HOST" mkdir -p "$APPDATA_DIR"
-scp certs/client_fullchain.pem certs/client.key "$SSH_HOST:$APPDATA_DIR/"
+# Once: upload the cert + key onto the remote. Set both variables in this
+# shell first, to the values in .env. The :? stops a command whose variable
+# is unset, so the key cannot land in the remote's root directory.
+ssh "${SSH_HOST:?}" mkdir -p "${SMARTTHINGS_LOCAL_APPDATA_DIR:?}"
+scp certs/client_fullchain.pem certs/client.key "${SSH_HOST:?}:${SMARTTHINGS_LOCAL_APPDATA_DIR:?}/"
 
 # Each deploy: ship source + .env, rebuild container on the host.
 ./deploy.sh
