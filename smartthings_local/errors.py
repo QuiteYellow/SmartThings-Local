@@ -5,6 +5,7 @@ __all__ = [
     'AuthorizationError',
     'BlockwiseError',
     'EndpointError',
+    'FragmentLimitTimeoutError',
     'HandshakePeerCleanupError',
     'HandshakeRefusedError',
     'MalformedMessageError',
@@ -101,14 +102,16 @@ class HandshakeRefusedError(SessionError):
 
     The peer sent a HelloVerifyRequest, so it is on the network and its DTLS
     server is running, and then refused the handshake that carried its
-    cookie, before any ServerHello. Units reported on
-    mbillow/localthings#1242 answered every attempt this way until they were
-    power-cycled. One refusal can be transient; a run of them is a reason
-    for the caller to back off. The library does not decide that policy.
+    cookie, before any ServerHello. In a log on mbillow/localthings#1242, a
+    dryer answered every attempt this way and an air conditioner nearly every
+    one, for hours; the reporter says a mains power cycle brings a stuck unit
+    back, for a few hours. One refusal can be transient; a run of them is a
+    reason for the caller to back off. The library does not decide that
+    policy.
 
     A handshake_failure after a ServerHello is not this error: the appliance
-    firmware sends the same alert for any failed handshake step, including a
-    fault in our own client flight, so it stays a plain `SessionError`.
+    firmware can also send that alert for a fault in our own client flight,
+    so it stays a plain `SessionError`.
     """
 
     code = 'handshake_refused'

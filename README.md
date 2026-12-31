@@ -579,10 +579,15 @@ callers can keep catching the built-in types used by earlier releases:
 | `ProbeError` | `probe` | `ConnectionError` |
 | `SessionError` | `session` | `ConnectionError` |
 | `AuthenticationError` | `authentication` | `ConnectionError` |
+| `PeerInitiatedHandshakeError` | `peer_initiated_handshake` | `ConnectionError` |
+| `HandshakeRefusedError` | `handshake_refused` | `ConnectionError` |
 | `AuthorizationError` | `authorization` | `PermissionError` |
 | `SessionTimeoutError` | `timeout` | `TimeoutError` |
 | `HandshakePeerCleanupError` | `handshake_peer_cleanup` | `TimeoutError` |
+| `FragmentLimitTimeoutError` | `fragment_limit_timeout` | `TimeoutError` |
 | `SessionClosedError` | `session_closed` | `ConnectionError` |
+| `SessionResetError` | `session_reset` | `ConnectionError` |
+| `SessionIdentifierError` | `session_identifier` | `ConnectionError` |
 | `MalformedMessageError` | `malformed_message` | `ValueError` |
 | `BlockwiseError` | `blockwise` | `ConnectionError` |
 | `ObserveError` | `observe` | `ConnectionError` |
