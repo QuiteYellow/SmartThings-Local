@@ -6,6 +6,7 @@ __all__ = [
     'BlockwiseError',
     'EndpointError',
     'HandshakePeerCleanupError',
+    'HandshakeRefusedError',
     'MalformedMessageError',
     'ObserveError',
     'PeerInitiatedHandshakeError',
@@ -93,6 +94,25 @@ class PeerInitiatedHandshakeError(SessionError):
 
     code = 'peer_initiated_handshake'
     message = 'peer initiated a concurrent handshake'
+
+
+class HandshakeRefusedError(SessionError):
+    """The peer answered our cookie ClientHello with a fatal handshake_failure.
+
+    The peer sent a HelloVerifyRequest, so it is on the network and its DTLS
+    server is running, and then refused the handshake that carried its
+    cookie, before any ServerHello. Units reported on
+    mbillow/localthings#1242 answered every attempt this way until they were
+    power-cycled. One refusal can be transient; a run of them is a reason
+    for the caller to back off. The library does not decide that policy.
+
+    A handshake_failure after a ServerHello is not this error: the appliance
+    firmware sends the same alert for any failed handshake step, including a
+    fault in our own client flight, so it stays a plain `SessionError`.
+    """
+
+    code = 'handshake_refused'
+    message = 'peer refused the handshake after the cookie exchange'
 
 
 class HandshakePeerCleanupError(SessionTimeoutError):

@@ -174,6 +174,14 @@ Setting the signal stops subscribed connection attempts and closes their
 temporary UDP sockets. It does not alter an already established session.
 Interrupted attempts raise `SessionClosedError`.
 
+When `connect()` gives up on a handshake, by cancellation or by deadline, and
+the peer has answered, it sends one epoch-zero fatal `handshake_failure` before
+it closes the socket. The alert asks the peer to end the half-open handshake
+it may hold for this client, which can otherwise block a retry from the same
+local port. Nothing is sent to a peer that never answered, after the client's
+ChangeCipherSpec, or after the peer's own alert or ClientHello. The alert is
+sent without blocking, and the exception raised is unchanged.
+
 Some Samsung OCF-PKI firmware can retain a half-open DTLS peer when a
 handshake stops immediately after the cookie exchange. A caller using a
 `SamsungServerProfile` and a fixed non-zero local UDP port can opt in to the
@@ -192,12 +200,14 @@ except HandshakePeerCleanupError:
 Cleanup is sent only after the bounded transcript contains at least two
 complete epoch-zero ClientHello messages and every received record is a
 complete epoch-zero HelloVerifyRequest. A malformed, fragmented, mixed, or
-oversized transcript remains an ordinary `SessionTimeoutError`. On the exact
+oversized transcript remains an ordinary `SessionTimeoutError`, though the
+default alert above still goes to a peer that answered. On the exact
 HVR-only shape, the session sends one epoch-zero fatal `handshake_failure`
 alert, closes the temporary socket, and raises `HandshakePeerCleanupError`.
 The package never sleeps or retries automatically, so the caller retains the
 overall recovery budget and can use the settle interval validated for its
-device. Cancellation and backend failures never trigger the alert.
+device. A cancellation never raises `HandshakePeerCleanupError`: it raises
+`SessionClosedError`, after the default alert above.
 
 Hosts that stop network work before their blocking executor drains can use the
 session's two-phase shutdown. `quiesce_for_close()` is terminal: it interrupts

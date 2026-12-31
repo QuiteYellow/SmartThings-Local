@@ -296,7 +296,7 @@ def test_cleanup_send_failure_remains_an_ordinary_timeout(
     assert udp_socket.closed
 
 
-def test_non_hvr_timeout_never_sends_cleanup_alert(monkeypatch):
+def test_non_hvr_timeout_is_not_a_cleanup(monkeypatch):
     def drive(
         _connection,
         _socket,
@@ -315,11 +315,20 @@ def test_non_hvr_timeout_never_sends_cleanup_alert(monkeypatch):
     with pytest.raises(SessionTimeoutError) as captured:
         _profiled_session().connect(timeout=1.0, cleanup_hvr_peer=True)
 
+    # The opt-in contract stands: a transcript past HVR-only is not a
+    # cleanup, so the error is a plain timeout. Since #170 every abandoned
+    # handshake the peer answered ends with the default alert, so this one
+    # sends it too. Before #170 this test asserted that nothing was sent.
     assert type(captured.value) is SessionTimeoutError
-    assert udp_socket.sent == []
+    assert udp_socket.sent == [
+        b'\x15\xfe\xfd'
+        + b'\x00\x00'
+        + (2).to_bytes(6, 'big')
+        + b'\x00\x02\x02\x28'
+    ]
 
 
-def test_cancelled_hvr_handshake_never_sends_cleanup_alert(monkeypatch):
+def test_cancelled_hvr_handshake_is_not_a_cleanup(monkeypatch):
     def drive(*args, **kwargs):
         _hvr_timeout_driver(*args, **kwargs)
         raise dtls_session._HandshakeCancelled()
@@ -329,7 +338,15 @@ def test_cancelled_hvr_handshake_never_sends_cleanup_alert(monkeypatch):
     with pytest.raises(SessionClosedError):
         _profiled_session().connect(timeout=1.0, cleanup_hvr_peer=True)
 
-    assert udp_socket.sent == []
+    # A cancel is still a SessionClosedError, never HandshakePeerCleanupError.
+    # Since #170 a cancel after the peer answered sends the default alert;
+    # before #170 this test asserted that a cancel sent nothing.
+    assert udp_socket.sent == [
+        b'\x15\xfe\xfd'
+        + b'\x00\x00'
+        + (2).to_bytes(6, 'big')
+        + b'\x00\x02\x02\x28'
+    ]
     assert udp_socket.closed
 
 

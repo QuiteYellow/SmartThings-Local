@@ -46,6 +46,7 @@ from ..errors import (
     BlockwiseError,
     EndpointError,
     HandshakePeerCleanupError,
+    HandshakeRefusedError,
     MalformedMessageError,
     PeerInitiatedHandshakeError,
     SessionClosedError,
@@ -102,9 +103,11 @@ from .coap import (
 from ._dtls_base import _ALERT_DECODE_ERROR
 from .dtls_handshake import (
     _HANDSHAKE_POLL_S,
+    _AbandonTranscript,
     _HvrPeerCleanupTranscript,
     _drive_dtls_handshake,
     _HandshakeCancelled,
+    _send_advisory_datagram,
     _validate_mtu,
 )
 from .endpoint import open_host_filtered_udp_socket
@@ -583,6 +586,13 @@ class ConnectCancellation:
 _CONTENT_TYPE_HANDSHAKE = 22
 _HANDSHAKE_CLIENT_HELLO = 1
 _DTLS_RECORD_HEADER_LEN = 13
+_CONTENT_TYPE_ALERT = 21
+_HANDSHAKE_HELLO_VERIFY_REQUEST = 3
+_HANDSHAKE_SERVER_HELLO = 2
+_HANDSHAKE_HEADER_LEN = 12
+_ALERT_LEVEL_FATAL = 2
+# The TLS alert description handshake_failure (RFC 5246 7.2.2).
+_ALERT_HANDSHAKE_FAILURE = 40
 
 
 def _alert_signals_peer_handshake(conn):
@@ -606,6 +616,67 @@ def _alert_signals_peer_handshake(conn):
     """
     alert = getattr(conn, 'peer_fatal_alert', None)
     return alert == (_ALERT_DECODE_ERROR, 'sent_hello')
+
+
+def _epoch0_records(datagram):
+    """Yield (content type, fragment) for each epoch-0 record in a datagram.
+
+    Stops at the first truncated record. A later epoch is encrypted, so it is
+    skipped.
+    """
+    offset = 0
+    while offset + _DTLS_RECORD_HEADER_LEN <= len(datagram):
+        length = int.from_bytes(datagram[offset + 11:offset + 13], 'big')
+        end = offset + _DTLS_RECORD_HEADER_LEN + length
+        if end > len(datagram):
+            return
+        if datagram[offset + 3:offset + 5] == b'\x00\x00':
+            yield datagram[offset], datagram[offset + _DTLS_RECORD_HEADER_LEN:end]
+        offset = end
+
+
+def _carries_hello_verify_request(datagram):
+    """Return whether a datagram holds an unencrypted HelloVerifyRequest."""
+    return any(
+        ctype == _CONTENT_TYPE_HANDSHAKE
+        and fragment[:1] == bytes([_HANDSHAKE_HELLO_VERIFY_REQUEST])
+        for ctype, fragment in _epoch0_records(datagram))
+
+
+def _carries_server_hello(datagram):
+    """Return whether a datagram holds an unencrypted ServerHello.
+
+    Every handshake message in each epoch-0 record is examined, not only the
+    first, so a ServerHello packed behind another message is still found.
+    """
+    for ctype, fragment in _epoch0_records(datagram):
+        if ctype != _CONTENT_TYPE_HANDSHAKE:
+            continue
+        offset = 0
+        while offset + _HANDSHAKE_HEADER_LEN <= len(fragment):
+            if fragment[offset] == _HANDSHAKE_SERVER_HELLO:
+                return True
+            fragment_length = int.from_bytes(
+                fragment[offset + 9:offset + 12], 'big')
+            offset += _HANDSHAKE_HEADER_LEN + fragment_length
+    return False
+
+
+def _carries_handshake_failure(datagram):
+    """Return whether a datagram holds an unencrypted fatal handshake_failure.
+
+    The appliance firmware sends this alert for any handshake step that
+    fails: the adapter's SSL_CHECK_FAIL passes HANDSHAKE_FAILURE at
+    ca_adapter_net_ssl.c:2234 in the fork named above. So the caller counts
+    it as a refusal only before a ServerHello arrives. After that, the alert
+    can answer a fault in our own client flight. It is read from the record,
+    not from the backend's error, so the pyOpenSSL path and the pure-Python
+    engines classify it alike.
+    """
+    return any(
+        ctype == _CONTENT_TYPE_ALERT
+        and fragment[:2] == bytes([_ALERT_LEVEL_FATAL, _ALERT_HANDSHAKE_FAILURE])
+        for ctype, fragment in _epoch0_records(datagram))
 
 
 def _carries_peer_client_hello(datagram):
@@ -946,11 +1017,20 @@ class DtlsCoapSession:
         Once OpenSSL reports completion, that completed session is retained
         even if the call returns just after the deadline. A
         ``ConnectCancellation`` wakes the network wait immediately and does not
-        alter an already established session. ``cleanup_hvr_peer`` is an
-        opt-in recovery signal for a Samsung-profiled handshake that times out
-        after only the DTLS cookie exchange. It requires a fixed local port,
-        emits at most one standards-based alert, and leaves retry policy to the
-        caller.
+        alter an already established session.
+
+        A handshake given up by cancellation or deadline, after the peer
+        answered and before our ChangeCipherSpec, ends with one epoch-0 fatal
+        ``handshake_failure``, so the peer drops the half-open handshake it
+        holds for this client. The decision reads only the records on the
+        wire, so it is the same for every provider. The alert is advisory:
+        it is sent without blocking, and the exception raised is unchanged.
+
+        ``cleanup_hvr_peer`` is an opt-in recovery signal for a
+        Samsung-profiled handshake that times out after only the DTLS cookie
+        exchange. It requires a fixed local port, sends the same alert in
+        place of the default one, raises ``HandshakePeerCleanupError`` when
+        that alert left, and leaves retry policy to the caller.
         """
         handshake_timeout = _validate_handshake_timeout(
             timeout, self.HANDSHAKE_TIMEOUT_S)
@@ -1038,15 +1118,38 @@ class DtlsCoapSession:
         cleanup_transcript = (
             _HvrPeerCleanupTranscript() if cleanup_hvr_peer else None
         )
+        # Whatever the provider, a handshake given up after the peer answered
+        # ends with one alert, so the peer drops its half-open state (#170).
+        abandon_transcript = _AbandonTranscript()
         peer_client_hello = False
         peer_initiated = False
+        cookie_seen = False
+        server_hello_seen = False
+        refused_after_cookie = False
 
         def note_received(datagram):
-            nonlocal peer_client_hello
+            nonlocal peer_client_hello, cookie_seen, server_hello_seen
+            nonlocal refused_after_cookie
             if not peer_client_hello and _carries_peer_client_hello(datagram):
                 peer_client_hello = True
+            # Checked before the alert, so a ServerHello in the same datagram
+            # as the alert still counts as having arrived first.
+            if cookie_seen and not server_hello_seen and \
+                    _carries_server_hello(datagram):
+                server_hello_seen = True
+            if cookie_seen and not server_hello_seen and \
+                    _carries_handshake_failure(datagram):
+                refused_after_cookie = True
+            if not cookie_seen and _carries_hello_verify_request(datagram):
+                cookie_seen = True
+            abandon_transcript.record_received(datagram)
             if cleanup_transcript is not None:
                 cleanup_transcript.record_received(datagram)
+
+        def note_sent(record):
+            abandon_transcript.record_sent(record)
+            if cleanup_transcript is not None:
+                cleanup_transcript.record_sent(record)
 
         try:
             try:
@@ -1060,11 +1163,7 @@ class DtlsCoapSession:
                         else None
                     ),
                     on_datagram=note_received,
-                    on_record_sent=(
-                        cleanup_transcript.record_sent
-                        if cleanup_transcript is not None
-                        else None
-                    ),
+                    on_record_sent=note_sent,
                 )
             except _HandshakeCancelled:
                 cancelled = True
@@ -1097,6 +1196,9 @@ class DtlsCoapSession:
                     or interrupted
                 )
         if cancelled or (interrupted and not completed):
+            abandon_alert = abandon_transcript.abandon_alert()
+            if abandon_alert is not None:
+                _send_advisory_datagram(sock, abandon_alert)
             sock.close()
             raise SessionClosedError()
         if backend_failed:
@@ -1104,25 +1206,29 @@ class DtlsCoapSession:
             if peer_initiated:
                 raise PeerInitiatedHandshakeError() from ConnectionError(
                     'peer initiated a concurrent handshake')
+            if refused_after_cookie:
+                raise HandshakeRefusedError() from ConnectionError(
+                    'peer refused the handshake after the cookie exchange')
             raise SessionError() from ConnectionError('DTLS backend failed')
         if io_failed:
             sock.close()
             raise EndpointError() from OSError('UDP handshake I/O failed')
         if not completed:
+            # The handshake deadline has expired. Each advisory datagram is
+            # sent non-blocking, so it cannot extend the caller's budget, and
+            # at most one alert leaves: the opt-in cleanup's, or else ours.
             cleanup_sent = False
-            if cleanup_transcript is not None:
-                cleanup_alert = cleanup_transcript.cleanup_alert()
-                if cleanup_alert is not None:
-                    try:
-                        # The handshake deadline has expired. Keep this single
-                        # advisory datagram non-blocking so cleanup cannot
-                        # extend the caller's timeout budget.
-                        sock.settimeout(0.0)
-                        cleanup_sent = (
-                            sock.send(cleanup_alert) == len(cleanup_alert)
-                        )
-                    except Exception:
-                        pass
+            cleanup_alert = (
+                cleanup_transcript.cleanup_alert()
+                if cleanup_transcript is not None
+                else None
+            )
+            if cleanup_alert is not None:
+                cleanup_sent = _send_advisory_datagram(sock, cleanup_alert)
+            else:
+                abandon_alert = abandon_transcript.abandon_alert()
+                if abandon_alert is not None:
+                    _send_advisory_datagram(sock, abandon_alert)
             sock.close()
             if cleanup_sent:
                 raise HandshakePeerCleanupError()
