@@ -27,7 +27,6 @@ from smartthings_local.protocol import dtls_session
 from smartthings_local.protocol.auth import (
     CertificateAuth,
     FragmentingCertificateAuth,
-    PskAuth,
 )
 from smartthings_local.protocol.coap import split_dtls
 from smartthings_local.protocol.dtls_session import DtlsCoapSession
@@ -173,8 +172,13 @@ _both_transports = pytest.mark.parametrize(
     "make_auth", [_openssl_auth, _engine_auth])
 
 
-@_both_transports
-def test_a_refused_certificate_is_named(caplog, monkeypatch, make_auth):
+@pytest.mark.parametrize("make_auth, logged_alert", [
+    (_openssl_auth, "alert unknown ca"),
+    # The engine logs the alert's number.
+    (_engine_auth, f"fatal alert {_UNKNOWN_CA} "),
+])
+def test_a_refused_certificate_is_named(
+        caplog, monkeypatch, make_auth, logged_alert):
     auth = make_auth(monkeypatch)
 
     with caplog.at_level(logging.WARNING, logger=dtls_session.__name__):
@@ -187,6 +191,7 @@ def test_a_refused_certificate_is_named(caplog, monkeypatch, make_auth):
     # Which alert it was still goes to the log, and only there.
     assert str(raised.value) == "peer refused the client certificate"
     assert "dtls handshake failed at the TLS layer" in caplog.text
+    assert logged_alert in caplog.text
 
 
 @_both_transports
@@ -271,12 +276,14 @@ def test_an_alert_before_a_certificate_was_offered_is_not_a_refusal(
     ) is SessionError
 
 
-def test_a_psk_session_never_reports_a_refused_certificate(monkeypatch):
+def test_an_alert_after_a_flight_without_a_certificate_is_not_a_refusal(
+        monkeypatch):
+    """A PSK client flight has this shape: a key exchange, no Certificate."""
     assert _fail_after(
         monkeypatch,
         sent=[CLIENT_HELLO, _handshake(16, bytes(40))],
         received=[_alert(_UNKNOWN_CA)],
-        auth=PskAuth(identity=bytes(16), key=b"k" * 16),
+        auth=_NullAuth(),
     ) is SessionError
 
 
