@@ -4,6 +4,7 @@ __all__ = [
     'AuthenticationError',
     'AuthorizationError',
     'BlockwiseError',
+    'CertificateRejectedError',
     'EndpointError',
     'FragmentLimitTimeoutError',
     'HandshakePeerCleanupError',
@@ -65,6 +66,26 @@ class AuthenticationError(SessionError):
 
     code = 'authentication'
     message = 'authentication failed'
+
+
+class CertificateRejectedError(AuthenticationError):
+    """The peer refused the client certificate during the handshake.
+
+    Raised when the peer answers our Certificate with a fatal alert that is
+    about a certificate: `bad_certificate`, `unsupported_certificate`,
+    `certificate_revoked`, `certificate_expired`, `certificate_unknown`,
+    `unknown_ca` or `access_denied`. The handshake warning in the log says
+    which one.
+
+    An appliance may refuse a certificate with a general alert such as
+    `handshake_failure`, which stays a :class:`SessionError`. One refusal is
+    not proof that the certificate is wrong for good: an appliance wedged by
+    repeated failed handshakes has answered `unknown_ca` to everything until
+    it recovered (#16). The caller owns the retry policy.
+    """
+
+    code = 'certificate_rejected'
+    message = 'peer refused the client certificate'
 
 
 class AuthorizationError(SmartThingsLocalError, PermissionError):

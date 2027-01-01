@@ -579,6 +579,7 @@ callers can keep catching the built-in types used by earlier releases:
 | `ProbeError` | `probe` | `ConnectionError` |
 | `SessionError` | `session` | `ConnectionError` |
 | `AuthenticationError` | `authentication` | `ConnectionError` |
+| `CertificateRejectedError` | `certificate_rejected` | `ConnectionError` |
 | `PeerInitiatedHandshakeError` | `peer_initiated_handshake` | `ConnectionError` |
 | `HandshakeRefusedError` | `handshake_refused` | `ConnectionError` |
 | `AuthorizationError` | `authorization` | `PermissionError` |

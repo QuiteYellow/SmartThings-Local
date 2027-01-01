@@ -16,6 +16,7 @@ SUPPORTED_DOWNSTREAM_IMPORTS = {
         "AuthenticationError",
         "AuthorizationError",
         "BlockwiseError",
+        "CertificateRejectedError",
         "EndpointError",
         "FragmentLimitTimeoutError",
         "HandshakePeerCleanupError",

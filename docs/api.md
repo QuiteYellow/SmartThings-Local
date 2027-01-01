@@ -72,6 +72,10 @@ Public, redacted exception types for smartthings-local.
 
 *exception*: A Block1 or Block2 transfer violated its bounded contract.
 
+#### `CertificateRejectedError`
+
+*exception*: The peer refused the client certificate during the handshake.
+
 #### `EndpointError`
 
 *exception*: An endpoint could not be resolved, bound, or connected.

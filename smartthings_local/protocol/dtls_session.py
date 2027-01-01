@@ -44,6 +44,7 @@ from OpenSSL import SSL
 from ..errors import (
     AuthenticationError,
     BlockwiseError,
+    CertificateRejectedError,
     EndpointError,
     HandshakePeerCleanupError,
     HandshakeRefusedError,
@@ -708,6 +709,45 @@ def _carries_peer_client_hello(datagram):
     return False
 
 
+# The fatal alerts of RFC 5246 §7.2 that are about a certificate:
+# bad_certificate, unsupported_certificate, certificate_revoked,
+# certificate_expired, certificate_unknown, unknown_ca and access_denied.
+# decrypt_error (51) is left out, because it also covers a Finished that does
+# not verify, and so is handshake_failure (40), which names no cause.
+_CERTIFICATE_ALERTS = frozenset({42, 43, 44, 45, 46, 48, 49})
+_HANDSHAKE_CERTIFICATE = 11
+_EMPTY_CERTIFICATE_LIST_LEN = 3
+
+
+def _offers_certificate(record):
+    """Return whether a sent record starts a Certificate that holds one.
+
+    A client with no certificate answers a CertificateRequest with an empty
+    list, which offers the peer nothing to refuse.
+    """
+    return (
+        record[0] == _CONTENT_TYPE_HANDSHAKE
+        and record[3:5] == b'\x00\x00'
+        and record[13:14] == bytes([_HANDSHAKE_CERTIFICATE])
+        and int.from_bytes(record[14:17], 'big') > _EMPTY_CERTIFICATE_LIST_LEN
+    )
+
+
+def _carries_certificate_alert(datagram):
+    """Return whether a datagram holds a readable fatal certificate alert.
+
+    Only epoch 0 is inspected, because a later epoch is encrypted. The peer
+    judges our certificate before it sends its ChangeCipherSpec, so its
+    refusal is in the clear.
+    """
+    return any(
+        ctype == _CONTENT_TYPE_ALERT
+        and len(fragment) == 2
+        and fragment[0] == _ALERT_LEVEL_FATAL
+        and fragment[1] in _CERTIFICATE_ALERTS
+        for ctype, fragment in _epoch0_records(datagram))
+
+
 class DtlsCoapSession:
     """Single sustained DTLS-CoAP session.
 
@@ -1124,13 +1164,15 @@ class DtlsCoapSession:
         abandon_transcript = _AbandonTranscript()
         peer_client_hello = False
         peer_initiated = False
+        certificate_offered = False
+        certificate_refused = False
         cookie_seen = False
         server_hello_seen = False
         refused_after_cookie = False
 
         def note_received(datagram):
             nonlocal peer_client_hello, cookie_seen, server_hello_seen
-            nonlocal refused_after_cookie
+            nonlocal refused_after_cookie, certificate_refused
             if not peer_client_hello and _carries_peer_client_hello(datagram):
                 peer_client_hello = True
             # Checked before the alert, so a ServerHello in the same datagram
@@ -1143,11 +1185,17 @@ class DtlsCoapSession:
                 refused_after_cookie = True
             if not cookie_seen and _carries_hello_verify_request(datagram):
                 cookie_seen = True
+            # An alert that comes before our Certificate cannot be about it.
+            if certificate_offered and _carries_certificate_alert(datagram):
+                certificate_refused = True
             abandon_transcript.record_received(datagram)
             if cleanup_transcript is not None:
                 cleanup_transcript.record_received(datagram)
 
         def note_sent(record):
+            nonlocal certificate_offered
+            if not certificate_offered and _offers_certificate(record):
+                certificate_offered = True
             abandon_transcript.record_sent(record)
             if cleanup_transcript is not None:
                 cleanup_transcript.record_sent(record)
@@ -1207,6 +1255,9 @@ class DtlsCoapSession:
             if peer_initiated:
                 raise PeerInitiatedHandshakeError() from ConnectionError(
                     'peer initiated a concurrent handshake')
+            if certificate_refused:
+                raise CertificateRejectedError() from ConnectionError(
+                    'peer refused the client certificate')
             if refused_after_cookie:
                 raise HandshakeRefusedError() from ConnectionError(
                     'peer refused the handshake after the cookie exchange')
