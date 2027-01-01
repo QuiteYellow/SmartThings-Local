@@ -35,7 +35,7 @@ Output in `./certs/`: `client_fullchain.pem` + `client.key`.
 
 The AC14K_M bundle is not in this repo. `--fallback` fetches it from a public mirror each run, and if that fetch fails the script prints the workaround: supply the bundle via `AC14K_M_CERT_BUNDLE=/path/to/cert.pem`, or point at another mirror with `BRAYSTORM_URL=<mirror>`.
 
-On Fedora/RHEL (and other hardened OpenSSL 3.x builds) the default crypto policy blocks SHA-1 signing, which `--fallback` needs. (The default path signs with SHA-256 and is unaffected.) The script detects this, retries the signing step once with SHA-1 force-enabled for just that command, and only fails if the retry also fails. If it does, it prints the remedy: `sudo update-crypto-policies --set DEFAULT:SHA1` (undo afterward with `sudo update-crypto-policies --set DEFAULT`).
+On Fedora/RHEL (and other hardened builds of OpenSSL 3 and later) the default crypto policy blocks SHA-1 signing, which `--fallback` needs. (The default path signs with SHA-256 and is unaffected.) The script detects this, retries the signing step once with SHA-1 force-enabled for just that command, and only fails if the retry also fails. If it does, it prints the remedy: `sudo update-crypto-policies --set DEFAULT:SHA1` (undo afterward with `sudo update-crypto-policies --set DEFAULT`).
 
 ## Checking the cert against a device
 

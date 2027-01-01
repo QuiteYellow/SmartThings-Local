@@ -40,6 +40,10 @@ Issues = "https://github.com/QuiteYellow/SmartThings-Local/issues"
 dev = ["pytest>=8.0"]
 
 [tool.pytest.ini_options]
+# Collect only the suite. A bare `pytest` from the repo root otherwise walks
+# into the gitignored local-tools/, whose third-party checkouts carry their
+# own tests and fail to import here.
+testpaths = ["tests"]
 # Fail on the deprecation that BEHAVIOUR.md, "Dependencies", rules out,
 # in the library and in test helpers alike (localthings#1240).
 filterwarnings = [

@@ -92,6 +92,10 @@ FragmentLimitTimeoutError(fragment_length=None)
 
 *exception*: A cleanup alert was sent for an HVR-only half-open DTLS peer.
 
+#### `HandshakeRefusedError`
+
+*exception*: The peer answered our cookie ClientHello with a fatal handshake_failure.
+
 #### `MalformedMessageError`
 
 *exception*: A protocol message could not be decoded safely.

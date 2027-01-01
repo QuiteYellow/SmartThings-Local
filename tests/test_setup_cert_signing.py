@@ -5,7 +5,8 @@ import pytest
 
 import setup_cert
 
-# All of these drive the real `openssl` CLI the way setup_cert does.
+# Most of these drive the real `openssl` CLI the way setup_cert does. The
+# version-gate tests fake it, but the module-wide skip covers them too.
 pytestmark = pytest.mark.skipif(
     shutil.which("openssl") is None, reason="openssl CLI not available")
 
@@ -192,13 +193,18 @@ def test_mint_cert_retries_when_sha1_signing_blocked(tmp_path, monkeypatch):
     assert paths["leaf"].exists()        # the override retry recovered
 
 
-def test_sha1_retry_does_not_give_openssl_3_config_to_libressl(monkeypatch):
+@pytest.mark.parametrize("version", ["LibreSSL 3.3.6\n", "LibreSSL 4.0.0\n"])
+def test_sha1_retry_does_not_give_openssl_3_config_to_libressl(
+        monkeypatch, version):
+    # Both report a major version of 3 or more, so only the "OpenSSL" name
+    # in the gate keeps the override away from LibreSSL. The 4.x case
+    # also covers a gate that excludes LibreSSL 3 by name only.
     calls = []
 
     def fake_run(cmd, **kw):
         calls.append((cmd, kw))
         if cmd == ["openssl", "version"]:
-            return subprocess.CompletedProcess(cmd, 0, "LibreSSL 3.3.6\n", "")
+            return subprocess.CompletedProcess(cmd, 0, version, "")
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     monkeypatch.setattr(setup_cert, "run", fake_run)
@@ -208,6 +214,57 @@ def test_sha1_retry_does_not_give_openssl_3_config_to_libressl(monkeypatch):
 
     assert calls[1][0] == ["openssl", "x509", "-req"]
     assert "OPENSSL_CONF" not in calls[1][1]["env"]
+
+
+def test_sha1_retry_does_not_give_openssl_3_config_to_openssl_1(monkeypatch):
+    # The gate compares the major version, so a release before 3 keeps the
+    # clean retry. Without this case, dropping the "< 3" check passed.
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append((cmd, kw))
+        if cmd == ["openssl", "version"]:
+            return subprocess.CompletedProcess(
+                cmd, 0, "OpenSSL 1.1.1w  11 Sep 2023\n", "")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(setup_cert, "run", fake_run)
+    monkeypatch.setenv("OPENSSL_CONF", "/synthetic/inherited.cnf")
+
+    setup_cert.run_allow_sha1(["openssl", "x509", "-req"])
+
+    assert calls[1][0] == ["openssl", "x509", "-req"]
+    assert "OPENSSL_CONF" not in calls[1][1]["env"]
+
+
+@pytest.mark.parametrize("version", [
+    "OpenSSL 3.0.13 30 Jan 2024 (Library: OpenSSL 3.0.13 30 Jan 2024)\n",
+    "OpenSSL 4.0.4 1 Dec 2026 (Library: OpenSSL 4.0.4 1 Dec 2026)\n",
+])
+def test_sha1_retry_gives_the_override_to_openssl_3_and_later(
+        monkeypatch, version):
+    # OpenSSL 4 keeps the provider configuration of OpenSSL 3, and Fedora's
+    # OpenSSL 4 blocks SHA-1 signing the same way, so it needs the override.
+    calls = []
+
+    def fake_run(cmd, **kw):
+        if cmd == ["openssl", "version"]:
+            return subprocess.CompletedProcess(cmd, 0, version, "")
+        # The override file is deleted after the call, so read it now.
+        conf = kw["env"]["OPENSSL_CONF"]
+        with open(conf) as f:
+            calls.append((cmd, conf, f.read()))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(setup_cert, "run", fake_run)
+    monkeypatch.setenv("OPENSSL_CONF", "/synthetic/inherited.cnf")
+
+    setup_cert.run_allow_sha1(["openssl", "x509", "-req"])
+
+    [(cmd, conf, text)] = calls
+    assert cmd == ["openssl", "x509", "-req"]
+    assert conf != "/synthetic/inherited.cnf"
+    assert text == setup_cert.SHA1_OVERRIDE_CONF
 
 
 def test_command_error_includes_stderr():

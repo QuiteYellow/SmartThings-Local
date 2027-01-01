@@ -20,6 +20,7 @@ SUPPORTED_DOWNSTREAM_IMPORTS = {
         "EndpointError",
         "FragmentLimitTimeoutError",
         "HandshakePeerCleanupError",
+        "HandshakeRefusedError",
         "MalformedMessageError",
         "ObserveError",
         "PeerInitiatedHandshakeError",

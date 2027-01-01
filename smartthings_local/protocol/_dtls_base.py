@@ -95,6 +95,7 @@ _MAX_HELLO_VERIFY = 5
 _ALERT_CLOSE_NOTIFY = 0
 _ALERT_FATAL = 2
 _ALERT_HANDSHAKE_FAILURE = 40
+_ALERT_DECODE_ERROR = 50
 _ALERT_WARNING = 1
 
 
@@ -199,6 +200,9 @@ class _DtlsClientBase:
         self._peer_closed = False
         self._hello_verify_count = 0
         self._failed: str | None = None
+        # (description, state) of the first fatal alert the peer sent, for a
+        # caller that classifies the failure; None until one arrives.
+        self.peer_fatal_alert: tuple[int, str] | None = None
         self._abandon_alert = b""
 
     # -- subclass hooks --------------------------------------------------
@@ -474,6 +478,8 @@ class _DtlsClientBase:
             # than one parser. The text reaches the "failed at the TLS layer"
             # warning only, so the suffix keeps the old `alert <number>`
             # prefix for anyone reading or matching that log.
+            if self.peer_fatal_alert is None:
+                self.peer_fatal_alert = (description, self._state)
             self._fail(f"peer sent fatal alert {description} (after {self._state})")
 
     def _handle_handshake_fragment(

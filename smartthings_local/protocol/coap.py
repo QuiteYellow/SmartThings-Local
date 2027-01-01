@@ -233,6 +233,13 @@ def build_empty_ack(mid):
     return build_coap(TYPE_ACK, 0, mid, b'', [])
 
 
+def build_empty_reset(mid):
+    """Build the bare Reset that rejects a message the receiver cannot
+    process (RFC 7252 §2.1), such as a notification on a token it does not
+    recognise (RFC 7641 §3.5)."""
+    return build_coap(TYPE_RST, 0, mid, b'', [])
+
+
 def block_value(num, more, szx):
     """Encode a CoAP Block-N option value."""
     v = (num << 4) | ((more & 1) << 3) | (szx & 7)

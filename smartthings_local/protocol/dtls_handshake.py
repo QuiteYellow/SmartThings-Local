@@ -13,6 +13,7 @@ from .coap import split_dtls
 _HANDSHAKE_POLL_S = 0.5
 _MAX_DATAGRAM_SIZE = 65535
 _DTLS_RECORD_HEADER_BYTES = 13
+_DTLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC = 20
 _DTLS_CONTENT_TYPE_ALERT = 21
 _DTLS_CONTENT_TYPE_HANDSHAKE = 22
 _DTLS_HANDSHAKE_CLIENT_HELLO = 1
@@ -190,6 +191,119 @@ class _HvrPeerCleanupTranscript:
                 )
             )
         )
+
+
+class _AbandonTranscript:
+    """Decide, from the wire, whether a stopped handshake gets an alert.
+
+    `connect()` uses this when it gives up on a handshake, by cancellation or
+    by deadline. The peer may hold a half-open handshake for this client, and
+    an epoch-0 fatal `handshake_failure` ends it: measured on a dryer on
+    2026-11-13 (BEHAVIOUR.md), and on a TV by the reporter of #170. The
+    decision reads only the records on the wire, so it is the same for
+    pyOpenSSL, the package's own engines and a third-party
+    `DtlsConnectionProvider`.
+
+    The alert is built only when:
+
+    - the peer has answered with a readable epoch-0 handshake record, so it
+      may hold state for us;
+    - every record we sent was at epoch 0, and none was a ChangeCipherSpec or
+      an alert, so the peer cannot have completed the handshake (that needs
+      our Finished, which follows our ChangeCipherSpec);
+    - the peer sent no alert of its own, and no ClientHello, because then
+      the peer has already ended its handshake or is running its own.
+
+    Only record headers and handshake message types are kept, never payload.
+    """
+
+    __slots__ = ('_answered', '_closed', '_last_header')
+
+    def __init__(self):
+        self._answered = False
+        self._closed = False
+        self._last_header = None
+
+    def record_sent(self, record):
+        """Note one record we sent."""
+        if self._closed:
+            return
+        if (
+            len(record) < _DTLS_RECORD_HEADER_BYTES
+            or int.from_bytes(record[11:13], 'big')
+            != len(record) - _DTLS_RECORD_HEADER_BYTES
+            or record[3:5] != _DTLS_EPOCH_ZERO
+            or record[0] in (
+                _DTLS_CONTENT_TYPE_CHANGE_CIPHER_SPEC,
+                _DTLS_CONTENT_TYPE_ALERT,
+            )
+        ):
+            self._closed = True
+            return
+        header = record[:_DTLS_RECORD_HEADER_BYTES]
+        previous = self._last_header
+        if previous is None or header[5:11] >= previous[5:11]:
+            self._last_header = header
+
+    def record_received(self, datagram):
+        """Note one datagram from the peer."""
+        if self._closed:
+            return
+        offset = 0
+        while offset + _DTLS_RECORD_HEADER_BYTES <= len(datagram):
+            end = (
+                offset
+                + _DTLS_RECORD_HEADER_BYTES
+                + int.from_bytes(datagram[offset + 11:offset + 13], 'big')
+            )
+            if end > len(datagram):
+                return
+            record = datagram[offset:end]
+            offset = end
+            if record[3:5] != _DTLS_EPOCH_ZERO:
+                continue
+            if record[0] == _DTLS_CONTENT_TYPE_ALERT:
+                self._closed = True
+                return
+            if record[0] != _DTLS_CONTENT_TYPE_HANDSHAKE:
+                continue
+            payload = record[_DTLS_RECORD_HEADER_BYTES:]
+            if not payload:
+                continue
+            if payload[0] == _DTLS_HANDSHAKE_CLIENT_HELLO:
+                self._closed = True
+                return
+            self._answered = True
+
+    def abandon_alert(self):
+        """Return the alert datagram, or None when none is to be sent."""
+        header = self._last_header
+        if self._closed or not self._answered or header is None:
+            return None
+        sequence = int.from_bytes(header[5:11], 'big')
+        if sequence >= (1 << 48) - 1:
+            return None
+        return (
+            bytes((_DTLS_CONTENT_TYPE_ALERT,))
+            + header[1:3]
+            + _DTLS_EPOCH_ZERO
+            + (sequence + 1).to_bytes(6, 'big')
+            + b'\x00\x02'
+            + bytes((_DTLS_ALERT_LEVEL_FATAL, _DTLS_ALERT_HANDSHAKE_FAILURE))
+        )
+
+
+def _send_advisory_datagram(sock, datagram):
+    """Send one datagram without blocking; report whether all of it left.
+
+    Used only when a handshake has already failed, so the caller's deadline
+    and exception stand whatever happens here.
+    """
+    try:
+        sock.settimeout(0.0)
+        return sock.send(datagram) == len(datagram)
+    except Exception:
+        return False
 
 
 def _send_abandon_alert(connection, sock, on_record_sent):

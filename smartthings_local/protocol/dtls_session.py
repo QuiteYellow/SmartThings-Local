@@ -47,6 +47,7 @@ from ..errors import (
     CertificateRejectedError,
     EndpointError,
     HandshakePeerCleanupError,
+    HandshakeRefusedError,
     MalformedMessageError,
     PeerInitiatedHandshakeError,
     SessionClosedError,
@@ -95,16 +96,19 @@ from .coap import (
     block_fields,
     block_value,
     build_coap,
+    build_empty_reset,
     build_get_request,
     classify_coap_response,
     fmt_code,
-    split_dtls,
 )
+from ._dtls_base import _ALERT_DECODE_ERROR
 from .dtls_handshake import (
     _HANDSHAKE_POLL_S,
+    _AbandonTranscript,
     _HvrPeerCleanupTranscript,
     _drive_dtls_handshake,
     _HandshakeCancelled,
+    _send_advisory_datagram,
     _validate_mtu,
 )
 from .endpoint import open_host_filtered_udp_socket
@@ -569,11 +573,11 @@ class ConnectCancellation:
 # (CAencryptSsl -> InitiateTlsHandshake, ca_adapter_net_ssl.c:2010,2040), and
 # because its peer table is keyed on address and port with no role (GetSslPeer,
 # :1074), our own ClientHello is then stepped into that client-role context and
-# rejected. Its failure path skips the alert for
-# MBEDTLS_ERR_SSL_BAD_HS_CLIENT_HELLO and removes the peer (SSL_CHECK_FAIL,
-# :215,247 calling RemovePeerFromList), so the server goes silent and the next
-# handshake wins. Detect the collision so the caller can retry at once instead
-# of reading it as a session fault.
+# rejected. Its ServerHello parser sends a fatal decode_error (mbedTLS
+# ssl_cli.c:1759-1765), and the adapter's failure path adds handshake_failure
+# and removes the peer (SSL_CHECK_FAIL at :2234, :215-247 calling
+# RemovePeerFromList), so the next handshake wins. Detect the collision so the
+# caller can retry at once instead of reading it as a session fault.
 #
 # Line numbers are TizenRT's iotivity_1.2-rel fork at e590f30ab, which is what
 # the appliances tested here run. Upstream IoTivity classic numbers differ by
@@ -583,6 +587,98 @@ class ConnectCancellation:
 _CONTENT_TYPE_HANDSHAKE = 22
 _HANDSHAKE_CLIENT_HELLO = 1
 _DTLS_RECORD_HEADER_LEN = 13
+_CONTENT_TYPE_ALERT = 21
+_HANDSHAKE_HELLO_VERIFY_REQUEST = 3
+_HANDSHAKE_SERVER_HELLO = 2
+_HANDSHAKE_HEADER_LEN = 12
+_ALERT_LEVEL_FATAL = 2
+# The TLS alert description handshake_failure (RFC 5246 7.2.2).
+_ALERT_HANDSHAKE_FAILURE = 40
+
+
+def _alert_signals_peer_handshake(conn):
+    """Return whether the engine's failure is the collision seen by alert.
+
+    The appliance firmware keys its DTLS peers on address and port, with no
+    role. When it has opened its own handshake toward our port, our first
+    ClientHello lands in its client-role context, whose ServerHello parser
+    answers with decode_error (mbedTLS ssl_cli.c:1759-1765 in the fork named
+    above). Its own ClientHello may have arrived while no socket of ours was
+    open, so `_carries_peer_client_hello` never sees it, and alert 50 straight
+    after our first ClientHello is the only sign left.
+
+    A server-side refusal of a malformed first ClientHello also sends
+    decode_error in this state (ssl_srv.c:1715-1722), so it is treated the
+    same: the session raises `PeerInitiatedHandshakeError`, whose caller
+    owns the retry policy, and the log still names the alert. Only the
+    collision adds handshake_failure, but the engines stop at the first
+    fatal alert.
+    Only the pure-Python engines record the alert's state; OpenSSL does not.
+    """
+    alert = getattr(conn, 'peer_fatal_alert', None)
+    return alert == (_ALERT_DECODE_ERROR, 'sent_hello')
+
+
+def _epoch0_records(datagram):
+    """Yield (content type, fragment) for each epoch-0 record in a datagram.
+
+    Stops at the first truncated record. A later epoch is encrypted, so it is
+    skipped.
+    """
+    offset = 0
+    while offset + _DTLS_RECORD_HEADER_LEN <= len(datagram):
+        length = int.from_bytes(datagram[offset + 11:offset + 13], 'big')
+        end = offset + _DTLS_RECORD_HEADER_LEN + length
+        if end > len(datagram):
+            return
+        if datagram[offset + 3:offset + 5] == b'\x00\x00':
+            yield datagram[offset], datagram[offset + _DTLS_RECORD_HEADER_LEN:end]
+        offset = end
+
+
+def _carries_hello_verify_request(datagram):
+    """Return whether a datagram holds an unencrypted HelloVerifyRequest."""
+    return any(
+        ctype == _CONTENT_TYPE_HANDSHAKE
+        and fragment[:1] == bytes([_HANDSHAKE_HELLO_VERIFY_REQUEST])
+        for ctype, fragment in _epoch0_records(datagram))
+
+
+def _carries_server_hello(datagram):
+    """Return whether a datagram holds an unencrypted ServerHello.
+
+    Every handshake message in each epoch-0 record is examined, not only the
+    first, so a ServerHello packed behind another message is still found.
+    """
+    for ctype, fragment in _epoch0_records(datagram):
+        if ctype != _CONTENT_TYPE_HANDSHAKE:
+            continue
+        offset = 0
+        while offset + _HANDSHAKE_HEADER_LEN <= len(fragment):
+            if fragment[offset] == _HANDSHAKE_SERVER_HELLO:
+                return True
+            fragment_length = int.from_bytes(
+                fragment[offset + 9:offset + 12], 'big')
+            offset += _HANDSHAKE_HEADER_LEN + fragment_length
+    return False
+
+
+def _carries_handshake_failure(datagram):
+    """Return whether a datagram holds an unencrypted fatal handshake_failure.
+
+    The appliance firmware's adapter sends this alert for most handshake
+    errors that it reports itself: SSL_CHECK_FAIL, which skips a list of
+    return codes, passes HANDSHAKE_FAILURE at ca_adapter_net_ssl.c:2234 in
+    the fork named above. So the caller counts
+    it as a refusal only before a ServerHello arrives. After that, the alert
+    can answer a fault in our own client flight. It is read from the record,
+    not from the backend's error, so the pyOpenSSL path and the pure-Python
+    engines classify it alike.
+    """
+    return any(
+        ctype == _CONTENT_TYPE_ALERT
+        and fragment[:2] == bytes([_ALERT_LEVEL_FATAL, _ALERT_HANDSHAKE_FAILURE])
+        for ctype, fragment in _epoch0_records(datagram))
 
 
 def _carries_peer_client_hello(datagram):
@@ -619,8 +715,6 @@ def _carries_peer_client_hello(datagram):
 # decrypt_error (51) is left out, because it also covers a Finished that does
 # not verify, and so is handshake_failure (40), which names no cause.
 _CERTIFICATE_ALERTS = frozenset({42, 43, 44, 45, 46, 48, 49})
-_CONTENT_TYPE_ALERT = 21
-_ALERT_LEVEL_FATAL = 2
 _HANDSHAKE_CERTIFICATE = 11
 _EMPTY_CERTIFICATE_LIST_LEN = 3
 
@@ -647,13 +741,11 @@ def _carries_certificate_alert(datagram):
     refusal is in the clear.
     """
     return any(
-        record[0] == _CONTENT_TYPE_ALERT
-        and record[3:5] == b'\x00\x00'
-        and len(record) == _DTLS_RECORD_HEADER_LEN + 2
-        and record[13] == _ALERT_LEVEL_FATAL
-        and record[14] in _CERTIFICATE_ALERTS
-        for record in split_dtls(datagram)
-    )
+        ctype == _CONTENT_TYPE_ALERT
+        and len(fragment) == 2
+        and fragment[0] == _ALERT_LEVEL_FATAL
+        and fragment[1] in _CERTIFICATE_ALERTS
+        for ctype, fragment in _epoch0_records(datagram))
 
 
 class DtlsCoapSession:
@@ -966,11 +1058,20 @@ class DtlsCoapSession:
         Once OpenSSL reports completion, that completed session is retained
         even if the call returns just after the deadline. A
         ``ConnectCancellation`` wakes the network wait immediately and does not
-        alter an already established session. ``cleanup_hvr_peer`` is an
-        opt-in recovery signal for a Samsung-profiled handshake that times out
-        after only the DTLS cookie exchange. It requires a fixed local port,
-        emits at most one standards-based alert, and leaves retry policy to the
-        caller.
+        alter an already established session.
+
+        A handshake given up by cancellation or deadline, after the peer
+        answered and before our ChangeCipherSpec, ends with one epoch-0 fatal
+        ``handshake_failure``, so the peer drops the half-open handshake it
+        may hold for this client. The decision reads only the records on the
+        wire, so it is the same for every provider. The alert is advisory:
+        it is sent without blocking, and the exception raised is unchanged.
+
+        ``cleanup_hvr_peer`` is an opt-in recovery signal for a
+        Samsung-profiled handshake that times out after only the DTLS cookie
+        exchange. It requires a fixed local port, sends the same alert in
+        place of the default one, raises ``HandshakePeerCleanupError`` when
+        that alert left, and leaves retry policy to the caller.
         """
         handshake_timeout = _validate_handshake_timeout(
             timeout, self.HANDSHAKE_TIMEOUT_S)
@@ -1058,27 +1159,46 @@ class DtlsCoapSession:
         cleanup_transcript = (
             _HvrPeerCleanupTranscript() if cleanup_hvr_peer else None
         )
+        # Whatever the provider, a handshake given up after the peer answered
+        # ends with one alert, so the peer drops any half-open state (#170).
+        abandon_transcript = _AbandonTranscript()
         peer_client_hello = False
         peer_initiated = False
         certificate_offered = False
         certificate_refused = False
+        cookie_seen = False
+        server_hello_seen = False
+        refused_after_cookie = False
+
+        def note_received(datagram):
+            nonlocal peer_client_hello, cookie_seen, server_hello_seen
+            nonlocal refused_after_cookie, certificate_refused
+            if not peer_client_hello and _carries_peer_client_hello(datagram):
+                peer_client_hello = True
+            # Checked before the alert, so a ServerHello in the same datagram
+            # as the alert still counts as having arrived first.
+            if cookie_seen and not server_hello_seen and \
+                    _carries_server_hello(datagram):
+                server_hello_seen = True
+            if cookie_seen and not server_hello_seen and \
+                    _carries_handshake_failure(datagram):
+                refused_after_cookie = True
+            if not cookie_seen and _carries_hello_verify_request(datagram):
+                cookie_seen = True
+            # An alert that comes before our Certificate cannot be about it.
+            if certificate_offered and _carries_certificate_alert(datagram):
+                certificate_refused = True
+            abandon_transcript.record_received(datagram)
+            if cleanup_transcript is not None:
+                cleanup_transcript.record_received(datagram)
 
         def note_sent(record):
             nonlocal certificate_offered
             if not certificate_offered and _offers_certificate(record):
                 certificate_offered = True
+            abandon_transcript.record_sent(record)
             if cleanup_transcript is not None:
                 cleanup_transcript.record_sent(record)
-
-        def note_received(datagram):
-            nonlocal peer_client_hello, certificate_refused
-            if not peer_client_hello and _carries_peer_client_hello(datagram):
-                peer_client_hello = True
-            # An alert that comes before our Certificate cannot be about it.
-            if certificate_offered and _carries_certificate_alert(datagram):
-                certificate_refused = True
-            if cleanup_transcript is not None:
-                cleanup_transcript.record_received(datagram)
 
         try:
             try:
@@ -1098,7 +1218,7 @@ class DtlsCoapSession:
                 cancelled = True
             except SSL.Error as e:
                 backend_failed = True
-                if peer_client_hello:
+                if peer_client_hello or _alert_signals_peer_handshake(conn):
                     # Expected peer behaviour, not a fault: the server was
                     # mid-handshake toward this endpoint. Reported at info so
                     # a retry does not read as an error in the caller's log.
@@ -1125,6 +1245,9 @@ class DtlsCoapSession:
                     or interrupted
                 )
         if cancelled or (interrupted and not completed):
+            abandon_alert = abandon_transcript.abandon_alert()
+            if abandon_alert is not None:
+                _send_advisory_datagram(sock, abandon_alert)
             sock.close()
             raise SessionClosedError()
         if backend_failed:
@@ -1135,25 +1258,29 @@ class DtlsCoapSession:
             if certificate_refused:
                 raise CertificateRejectedError() from ConnectionError(
                     'peer refused the client certificate')
+            if refused_after_cookie:
+                raise HandshakeRefusedError() from ConnectionError(
+                    'peer refused the handshake after the cookie exchange')
             raise SessionError() from ConnectionError('DTLS backend failed')
         if io_failed:
             sock.close()
             raise EndpointError() from OSError('UDP handshake I/O failed')
         if not completed:
+            # The handshake deadline has expired. Each advisory datagram is
+            # sent non-blocking, so it cannot extend the caller's budget, and
+            # at most one alert leaves: the opt-in cleanup's, or else ours.
             cleanup_sent = False
-            if cleanup_transcript is not None:
-                cleanup_alert = cleanup_transcript.cleanup_alert()
-                if cleanup_alert is not None:
-                    try:
-                        # The handshake deadline has expired. Keep this single
-                        # advisory datagram non-blocking so cleanup cannot
-                        # extend the caller's timeout budget.
-                        sock.settimeout(0.0)
-                        cleanup_sent = (
-                            sock.send(cleanup_alert) == len(cleanup_alert)
-                        )
-                    except Exception:
-                        pass
+            cleanup_alert = (
+                cleanup_transcript.cleanup_alert()
+                if cleanup_transcript is not None
+                else None
+            )
+            if cleanup_alert is not None:
+                cleanup_sent = _send_advisory_datagram(sock, cleanup_alert)
+            else:
+                abandon_alert = abandon_transcript.abandon_alert()
+                if abandon_alert is not None:
+                    _send_advisory_datagram(sock, abandon_alert)
             sock.close()
             if cleanup_sent:
                 raise HandshakePeerCleanupError()
@@ -1201,7 +1328,10 @@ class DtlsCoapSession:
                 raise RuntimeError("connect() before start_reader()")
             self._check_live()
             self._reader_running.set()
+            # Hand the thread the socket and connection read under the lock:
+            # close() clears self.sock, and the thread may first run after it.
             t = threading.Thread(target=self._reader_loop,
+                                 args=(self.sock, self.conn),
                                  daemon=True, name='dtls-reader')
             t.start()
             self._reader_thread = t
@@ -1564,13 +1694,22 @@ class DtlsCoapSession:
             if send_failed:
                 raise EndpointError() from OSError('UDP send failed')
 
-    def _reader_loop(self):
+    def _reader_loop(self, sock=None, conn=None):
         """Pump UDP socket → DTLS BIO → CoAP parser. Demuxes to pending
         / observe handlers. Exits on socket error or stop event."""
-        sock = self.sock
-        conn = self.conn
-        sock.settimeout(self.READER_RECV_TIMEOUT_S)
+        if sock is None:
+            sock, conn = self.sock, self.conn
         try:
+            if sock is None:
+                return          # close() finished before the reader ran
+            try:
+                sock.settimeout(self.READER_RECV_TIMEOUT_S)
+            except (OSError, ValueError) as e:
+                # close() can shut the socket before this thread first runs.
+                if not self._stop.is_set():
+                    logger.warning("reader exiting: socket closed before "
+                                   "the reader started (%s)", e)
+                return
             while not self._stop.is_set():
                 try:
                     d = sock.recv(65535)
@@ -1674,6 +1813,33 @@ class DtlsCoapSession:
             logger.info("rx %s code=%s mid=%04x tok=%s opts=%d pl=%d",
                         kind, fmt_code(code), mid, tok.hex() or '-',
                         len(ropts), len(payload))
+
+        # A CON or NON message with a non-zero code (a request, response or
+        # notification) on a token this session does not hold is rejected
+        # with a Reset, not acknowledged. To the appliance firmware an ACK on
+        # a notification means "still interested", so an Observe relation
+        # left by an earlier session would live on and keep the appliance
+        # dialling this port; a Reset on a CON notification makes it delete
+        # the relation (localthings#1242). RFC 7641 §3.5: a client that does
+        # not recognise the token of a confirmable notification "MUST NOT
+        # acknowledge the message and SHOULD reject it with a Reset". For a
+        # NON the RFC makes the Reset optional, and it is sent for
+        # conformance only: the appliance firmware recovers a Reset's token
+        # only for a message it would retransmit, so a Reset on a NON
+        # usually ends nothing there. The relation ends at the next CON
+        # notification. The message is dropped as before.
+        if (classification.kind == RESPONSE_MESSAGE
+                and mt in (TYPE_CON, TYPE_NON)):
+            with self._state_lock:
+                known = tok in self._pending or tok in self._observe_tokens
+            if not known:
+                try:
+                    self._send_dgram(build_empty_reset(mid))
+                except Exception as e:
+                    logger.warning("RST send: %s", e)
+                logger.debug("rejected %s on unknown token with RST",
+                             fmt_code(code))
+                return
 
         # ACK back any CON from the device to suppress retransmits.
         # RFC 7252 §4.2 — ACK is a bare frame (token len 0, code 0).
@@ -2020,8 +2186,9 @@ class DtlsCoapSession:
 
         Requests ask with Accept 60 (``application/cbor``), apart from the
         check below, and ``ACCEPT`` is a managed option, so
-        ``extra_options`` cannot select another dialect. The appliances measured here decline Accept 10000 with
-        4.06, so that is a deliberate closure and not a gap.
+        ``extra_options`` cannot select another dialect. The appliances
+        measured here decline Accept 10000 with 4.06, so that is a deliberate
+        closure and not a gap.
 
         Under a negotiated fragment length, a resource the appliance does
         not serve draws no answer to the primed read. Before that read
@@ -2044,7 +2211,7 @@ class DtlsCoapSession:
         ``ValueError`` before anything is sent.
 
         ``timeout`` bounds the whole transfer, not each block. The check
-        below can add up to two seconds. Every block
+        above can add up to two seconds. Every block
         waits for the session rate limit, five requests a second by
         default, so a large ``max_blocks`` needs a longer ``timeout``."""
         self._check_live()
